@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dokku Dashboard</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem;color:#222}
+section{border:1px solid #ddd;border-radius:8px;padding:1rem;margin-bottom:1.5rem}
+li{display:flex;justify-content:space-between;align-items:center;padding:.3rem 0}
+pre{background:#f4f4f4;padding:.6rem;border-radius:6px;overflow:auto}
+input,textarea{width:100%;box-sizing:border-box;margin:.2rem 0;font:inherit}
+button{cursor:pointer}.err{color:#b00}
+</style></head><body>
+<h1>Dokku Dashboard</h1><p id="err" class="err"></p>
+<section><h2>Apps</h2><ul id="apps"></ul>
+<form id="appForm"><input id="appName" placeholder="new-app-name" required><button>Create app</button></form>
+<div id="instructions"></div></section>
+<section><h2>SSH keys</h2><ul id="keys"></ul>
+<form id="keyForm"><input id="keyName" placeholder="key name" required>
+<textarea id="keyValue" rows="3" placeholder="ssh-ed25519 AAAA... (public key)" required></textarea><button>Add key</button></form>
+<p>No key yet? Run <code>ssh-keygen -t ed25519 -C "you@example.com"</code> and paste <code>~/.ssh/id_ed25519.pub</code> above.</p></section>
+<script src="app.js"></script></body></html>
