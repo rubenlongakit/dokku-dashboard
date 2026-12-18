@@ -268,8 +268,10 @@ async function showNewApp() {
   const auto = el('input', '', { type: 'checkbox', checked: true });
   const autoLabel = el('label', '', { className: 'hint' });
   autoLabel.append(auto, ' Auto deploy on every push to this branch');
-  form.append(filter, sel, name, branch, dbLabel, autoLabel, el('div', '', {}), status);
-  form.children[6].append(submit);
+  const domain = el('input', '', { placeholder: 'domain (optional), e.g. app.example.com' });
+  const submitRow = el('div', '', {});
+  form.append(filter, sel, name, branch, domain, dbLabel, autoLabel, submitRow, status);
+  submitRow.append(submit);
   form.onsubmit = guard(async (e) => {
     e.preventDefault();
     if (!sel.value) throw new Error('Select a repository');
@@ -282,7 +284,7 @@ async function showNewApp() {
     try {
       const r = await fetch('/api/apps/from-github', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ repo: sel.value, name: name.value, branch: branch.value, autoDeploy: auto.checked, database: dbSel.value }),
+        body: JSON.stringify({ repo: sel.value, name: name.value, branch: branch.value, autoDeploy: auto.checked, database: dbSel.value, domain: domain.value }),
       });
       if (!r.ok) throw new Error((await r.json()).error || r.statusText);
       const reader = r.body.getReader(), dec = new TextDecoder();

@@ -409,6 +409,8 @@ app.post('/api/apps/from-github', wrap(async (req, res) => {
 
   const dbChoice = String(req.body.database || '');
   const dbName = dbChoice === 'new' ? `${name}-db`.slice(0, 63) : dbChoice;
+  const domain = String(req.body.domain || '').trim().toLowerCase();
+  if (domain && !DOMAIN_RE.test(domain)) return res.status(400).json({ error: 'Invalid domain' });
   if (dbChoice && !SVC_RE.test(dbName)) return res.status(400).json({ error: 'Invalid database name' });
 
   // Confirms the token can see the repo and tells us whether it needs credentials
@@ -424,6 +426,7 @@ app.post('/api/apps/from-github', wrap(async (req, res) => {
     step(`Creating app ${name}`);
     await dokku(['apps:create', name]);
     created = true;
+    if (domain) { step(`Setting domain ${domain}`); await dokku(['domains:set', name, domain]); }
     if (dbChoice) {
       const existing = lines(await dokku(['postgres:list']).catch(() => '')).includes(dbName);
       if (dbChoice === 'new' && existing) throw new Error(`Database "${dbName}" already exists`);
