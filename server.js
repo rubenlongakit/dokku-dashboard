@@ -397,10 +397,12 @@ const validSvc = (req, res, next) =>
 
 app.get('/api/postgres', wrap(async (req, res) => {
   const names = lines(await dokku(['postgres:list'])).filter((l) => !l.startsWith('=====>') && SVC_RE.test(l));
-  const services = await Promise.all(names.map(async (name) => ({
-    name,
-    apps: lines(await dokku(['postgres:links', name]).catch(() => '')).filter((l) => APP_RE.test(l)),
-  })));
+  // one postgres:info per service gives status, version, exposed ports and links together
+  const services = await Promise.all(names.map(async (name) => {
+    const info = parseReport(await dokku(['postgres:info', name]).catch(() => ''));
+    const links = (info.Links || '').split(/[\s,]+/).filter((l) => APP_RE.test(l));
+    return { name, apps: links, status: info.Status || 'unknown', version: info.Version || '', exposed: /\d/.test(info['Exposed ports'] || '') ? info['Exposed ports'] : '' };
+  }));
   res.json(services);
 }));
 
