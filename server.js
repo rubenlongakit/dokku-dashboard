@@ -24,6 +24,7 @@ if (!DASHBOARD_PASSWORD || !DOKKU_SSH_TARGET) {
 }
 
 const APP_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const AUTO_UPDATE = /^(1|true|yes)$/i.test(process.env.AUTO_UPDATE || '');
 const building = new Set(); // apps being created/deployed from GitHub
 const SVC_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const ENV_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -95,7 +96,9 @@ app.post('/api/webhooks/github', express.raw({ type: '*/*', limit: '5mb' }), (re
   const branch = String(payload.ref || '').replace(/^refs\/heads\//, '');
   const targets = Object.entries(loadAuto()).filter(([, c]) => c.repo.toLowerCase() === repo && c.branch === branch).map(([n]) => n);
   targets.forEach((n) => queueDeploy(n));
-  res.status(202).json({ deploying: targets });
+  const self = AUTO_UPDATE && selfRepo === repo;
+  if (self) autoUpdateSelf(branch);
+  res.status(202).json({ deploying: targets, selfUpdate: self });
 });
 
 app.use((req, res, next) => {
@@ -763,8 +766,8 @@ app.get('/api/update/status', wrap(async (req, res) => {
   res.json({ current, branch, behind: incoming.length, incoming: incoming.slice(0, 20) });
 }));
 
-app.post('/api/update/pull', wrap(async (req, res) => {
-  if (updating) return res.status(409).json({ error: 'An update is already running' });
+async function selfUpdate() {
+  if (updating) throw Object.assign(new Error('An update is already running'), { status: 409 });
   updating = true;
   try {
     const before = await git(['rev-parse', 'HEAD']);
@@ -775,11 +778,36 @@ app.post('/api/update/pull', wrap(async (req, res) => {
       npmOutput = await new Promise((resolve, reject) =>
         execFile('npm', ['install', '--omit=dev'], { cwd: __dirname, timeout: 300000 }, (err, so, se) => (err ? reject(new Error(se || err.message)) : resolve(so))));
     }
-    res.json({ output, npmOutput, updated: before !== (await git(['rev-parse', 'HEAD'])), serverChanged: changed.some((f) => f && !f.startsWith('public/') && f !== 'README.md') });
+    return { output, npmOutput, updated: before !== (await git(['rev-parse', 'HEAD'])), serverChanged: changed.some((f) => f && !f.startsWith('public/') && f !== 'README.md') };
   } finally {
     updating = false;
   }
+}
+
+app.post('/api/update/pull', wrap(async (req, res) => {
+  try { res.json(await selfUpdate()); } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
 }));
+
+// Auto-update: a push to the dashboard's own repo/branch (same GitHub webhook as app auto deploy) pulls and restarts
+let selfRepo = null;
+git(['config', '--get', 'remote.origin.url']).then((u) => { const m = u.match(/github\.com[:/]([^/]+\/[^/]+?)(?:\.git)?$/); selfRepo = m ? m[1].toLowerCase() : null; }).catch(() => {});
+// Needs passwordless sudo for this command (or run the dashboard as root); otherwise exits so systemd Restart=always takes over
+const SERVICE_NAME = /^[A-Za-z0-9_.@-]+$/.test(process.env.SERVICE_NAME || '') ? process.env.SERVICE_NAME : 'dokku-dashboard';
+function restartService() {
+  setTimeout(() => execFile('sudo', ['-n', 'systemctl', 'restart', SERVICE_NAME], { timeout: 30000 }, (err, so, se) => {
+    if (!err) return;
+    console.error(`sudo systemctl restart ${SERVICE_NAME} failed (${(se || err.message).trim()}); exiting for systemd to restart us`);
+    process.exit(0);
+  }), 500);
+}
+async function autoUpdateSelf(branch) {
+  try {
+    if (branch !== await git(['rev-parse', '--abbrev-ref', 'HEAD'])) return;
+    const r = await selfUpdate();
+    console.log(`auto-update: ${r.updated ? 'pulled' : 'already up to date'}${r.serverChanged ? ', restarting' : ''}`);
+    if (r.updated && r.serverChanged) restartService();
+  } catch (e) { console.error(`auto-update failed: ${e.message}`); }
+}
 
 // Exits so the service manager (systemd Restart=always) starts the new code
 app.post('/api/update/restart', (req, res) => {
