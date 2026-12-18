@@ -1,5 +1,7 @@
 const express = require('express');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const { execFile, spawn } = require('child_process');
 
 const {
@@ -9,6 +11,8 @@ const {
   DASHBOARD_USER = 'admin',
   DASHBOARD_PASSWORD,
   GITHUB_TOKEN,
+  GITHUB_WEBHOOK_SECRET,
+  DATA_FILE = path.join(__dirname, 'autodeploy.json'),
   PORT = 3000,
 } = process.env;
 
@@ -51,6 +55,24 @@ const safeEqual = (a, b) => {
 };
 
 const app = express();
+
+// GitHub push webhook: authenticated by HMAC signature instead of basic auth, so it must come before the auth middleware.
+app.post('/api/webhooks/github', express.raw({ type: '*/*', limit: '5mb' }), (req, res) => {
+  if (!GITHUB_WEBHOOK_SECRET) return res.status(503).send('GITHUB_WEBHOOK_SECRET is not configured');
+  const expected = 'sha256=' + crypto.createHmac('sha256', GITHUB_WEBHOOK_SECRET).update(req.body).digest('hex');
+  if (!safeEqual(String(req.headers['x-hub-signature-256'] || ''), expected)) return res.status(401).send('Bad signature');
+  const event = req.headers['x-github-event'];
+  if (event === 'ping') return res.send('pong');
+  if (event !== 'push') return res.status(202).send('ignored');
+  let payload;
+  try { payload = JSON.parse(req.body.toString()); } catch { return res.status(400).send('Bad payload'); }
+  const repo = String(payload.repository && payload.repository.full_name || '').toLowerCase();
+  const branch = String(payload.ref || '').replace(/^refs\/heads\//, '');
+  const targets = Object.entries(loadAuto()).filter(([, c]) => c.repo.toLowerCase() === repo && c.branch === branch).map(([n]) => n);
+  targets.forEach((n) => queueDeploy(n));
+  res.status(202).json({ deploying: targets });
+});
+
 app.use((req, res, next) => {
   const [scheme, token] = (req.headers.authorization || '').split(' ');
   if (scheme === 'Basic' && token) {
@@ -339,10 +361,79 @@ app.post('/api/apps/from-github', wrap(async (req, res) => {
   try {
     if (info.private) await dokku(['git:auth', 'github.com', info.owner.login, GITHUB_TOKEN]);
     const output = await dokku(['git:sync', '--build', name, `https://github.com/${info.full_name}.git`, branch], '', { timeout: 20 * 60 * 1000, combine: true });
+    if (req.body.autoDeploy) {
+      const data = loadAuto();
+      data[name] = { repo: info.full_name, branch, private: !!info.private, last: { at: new Date().toISOString(), ok: true } };
+      saveAuto(data);
+    }
     res.status(201).json({ name, output: output.split('\n').slice(-40).join('\n') });
   } catch (e) {
     res.status(500).json({ error: `App "${name}" was created but the deploy failed: ${e.message.slice(-600)}` });
   }
+}));
+
+// --- Auto deploy on push ---
+const loadAuto = () => { try { return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch { return {}; } };
+const saveAuto = (data) => fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2), { mode: 0o600 });
+const running = new Set();
+const rerun = new Set();
+
+async function deployApp(name) {
+  const cfg = loadAuto()[name];
+  if (!cfg) return;
+  const result = { at: new Date().toISOString() };
+  try {
+    if (cfg.private && GITHUB_TOKEN) await dokku(['git:auth', 'github.com', cfg.repo.split('/')[0], GITHUB_TOKEN]);
+    await dokku(['git:sync', '--build', name, `https://github.com/${cfg.repo}.git`, cfg.branch], '', { timeout: 20 * 60 * 1000, combine: true });
+    result.ok = true;
+  } catch (e) {
+    result.ok = false; result.error = e.message.slice(-600);
+  }
+  const data = loadAuto();
+  if (data[name]) { data[name].last = result; saveAuto(data); }
+}
+
+// One deploy per app at a time; pushes arriving during a deploy trigger a single follow-up deploy
+function queueDeploy(name) {
+  if (running.has(name)) return rerun.add(name);
+  running.add(name);
+  deployApp(name).catch((e) => console.error(e)).finally(() => {
+    running.delete(name);
+    if (rerun.delete(name)) queueDeploy(name);
+  });
+}
+
+app.get('/api/apps/:name/autodeploy', wrap(async (req, res) => {
+  const cfg = loadAuto()[req.params.name];
+  res.json({ webhookConfigured: !!GITHUB_WEBHOOK_SECRET, deploying: running.has(req.params.name), config: cfg || null });
+}));
+
+app.put('/api/apps/:name/autodeploy', wrap(async (req, res) => {
+  const name = req.params.name;
+  if (!APP_RE.test(name)) return res.status(400).json({ error: 'Invalid app name' });
+  const repo = String(req.body.repo || '');
+  const branch = String(req.body.branch || '');
+  if (!GH_REPO_RE.test(repo)) return res.status(400).json({ error: 'Invalid repository (owner/name)' });
+  if (!BRANCH_RE.test(branch)) return res.status(400).json({ error: 'Invalid branch name' });
+  let isPrivate = false;
+  if (GITHUB_TOKEN) isPrivate = !!(await gh(`/repos/${repo}`)).private;
+  const data = loadAuto();
+  data[name] = { repo, branch, private: isPrivate, last: (data[name] || {}).last };
+  saveAuto(data);
+  res.json(data[name]);
+}));
+
+app.delete('/api/apps/:name/autodeploy', wrap(async (req, res) => {
+  const data = loadAuto();
+  delete data[req.params.name];
+  saveAuto(data);
+  res.json({ ok: true });
+}));
+
+app.post('/api/apps/:name/autodeploy/run', wrap(async (req, res) => {
+  if (!loadAuto()[req.params.name]) return res.status(404).json({ error: 'Auto deploy is not set up for this app' });
+  queueDeploy(req.params.name);
+  res.status(202).json({ ok: true });
 }));
 
 // --- Self-update (git pull) ---
