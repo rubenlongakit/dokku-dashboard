@@ -132,6 +132,15 @@ const appStatuses = () => {
   return statusCache.promise;
 };
 
+// Durations of deploys started from the dashboard (from-github, auto deploy); direct `git push` deploys aren't timed
+const DEPLOYS_FILE = path.join(path.dirname(DATA_FILE), 'deploys.json');
+const loadDeploys = () => { try { return JSON.parse(fs.readFileSync(DEPLOYS_FILE, 'utf8')); } catch { return {}; } };
+function recordDeploy(name, startedAt, ok) {
+  const data = loadDeploys();
+  data[name] = { finished: Math.floor(Date.now() / 1000), ms: Date.now() - startedAt, ok };
+  fs.writeFileSync(DEPLOYS_FILE, JSON.stringify(data, null, 2), { mode: 0o600 });
+}
+
 // Unix time each app's git repo was last updated (push or git:sync), i.e. when its last deploy started; cached briefly
 let deployCache = { at: 0, promise: null };
 app.get('/api/apps/deploys', wrap(async (req, res) => {
@@ -149,7 +158,10 @@ app.get('/api/apps/deploys', wrap(async (req, res) => {
     }) };
     deployCache.promise.catch(() => { deployCache.at = 0; });
   }
-  res.json(await deployCache.promise);
+  const recorded = loadDeploys(), out = {};
+  for (const [n, t] of Object.entries(await deployCache.promise)) out[n] = { started: t };
+  for (const [n, r] of Object.entries(recorded)) out[n] = { ...out[n], ...r };
+  res.json(out);
 }));
 
 app.get('/api/apps/status', wrap(async (req, res) => {
@@ -553,7 +565,10 @@ app.post('/api/apps/from-github', wrap(async (req, res) => {
     if (info.private) await dokku(['git:auth', 'github.com', info.owner.login, GITHUB_TOKEN]);
     step(`Deploying ${info.full_name}@${branch}`);
     building.add(name);
-    await dokkuStream(['git:sync', '--build', name, `https://github.com/${info.full_name}.git`, branch], write);
+    const t0 = Date.now();
+    try { await dokkuStream(['git:sync', '--build', name, `https://github.com/${info.full_name}.git`, branch], write); }
+    catch (e) { recordDeploy(name, t0, false); throw e; }
+    recordDeploy(name, t0, true);
     if (req.body.autoDeploy) {
       const data = loadAuto();
       data[name] = { repo: info.full_name, branch, private: !!info.private, last: { at: new Date().toISOString(), ok: true }, webhook: await ensureWebhook(info.full_name) };
@@ -579,6 +594,7 @@ async function deployApp(name) {
   const cfg = loadAuto()[name];
   if (!cfg) return;
   const result = { at: new Date().toISOString() };
+  const t0 = Date.now();
   try {
     if (cfg.private && GITHUB_TOKEN) await dokku(['git:auth', 'github.com', cfg.repo.split('/')[0], GITHUB_TOKEN]);
     await dokku(['git:sync', '--build', name, `https://github.com/${cfg.repo}.git`, cfg.branch], '', { timeout: 20 * 60 * 1000, combine: true });
@@ -586,6 +602,7 @@ async function deployApp(name) {
   } catch (e) {
     result.ok = false; result.error = e.message.slice(-600);
   }
+  recordDeploy(name, t0, result.ok);
   const data = loadAuto();
   if (data[name]) { data[name].last = result; saveAuto(data); }
 }
