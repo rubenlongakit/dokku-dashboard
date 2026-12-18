@@ -139,4 +139,17 @@ const loadKeys = guard(async () => {
 
 $('appForm').onsubmit = guard(async (e) => { e.preventDefault(); await api('/api/apps', { method: 'POST', body: JSON.stringify({ name: $('appName').value }) }); $('appName').value = ''; loadApps(); });
 $('keyForm').onsubmit = guard(async (e) => { e.preventDefault(); await api('/api/keys', { method: 'POST', body: JSON.stringify({ name: $('keyName').value, key: $('keyValue').value }) }); e.target.reset(); loadKeys(); });
+const TABS = ['apps', 'databases', 'keys'];
+function selectTab(name) {
+  if (!TABS.includes(name)) name = 'apps';
+  for (const t of document.querySelectorAll('.tab')) {
+    t.classList.toggle('active', t.dataset.tab === name);
+    t.setAttribute('aria-selected', String(t.dataset.tab === name));
+  }
+  for (const p of document.querySelectorAll('.panel')) p.hidden = p.dataset.panel !== name;
+  history.replaceState(null, '', `#${name}`);
+}
+for (const t of document.querySelectorAll('.tab')) t.onclick = () => selectTab(t.dataset.tab);
+selectTab(location.hash.slice(1));
+
 loadApps(); loadKeys(); loadDbs();
