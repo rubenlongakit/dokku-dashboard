@@ -484,6 +484,12 @@ app.post('/api/postgres/:svc/import', validSvc, express.raw({ type: '*/*', limit
 // (Python/psycopg2, Rails, Go, ...) reject it and need "require". "none" leaves DATABASE_URL untouched.
 const SSLMODES = ['require', 'no-verify', 'disable', 'none'];
 const DEFAULT_SSLMODE = SSLMODES.includes(process.env.DATABASE_SSLMODE) ? process.env.DATABASE_SSLMODE : 'require';
+// Node's pg treats require as verify-full, which fails against Dokku Postgres' self-signed cert; libpq clients need require
+const EXPLICIT_SSLMODE = SSLMODES.includes(process.env.DATABASE_SSLMODE);
+async function sslmodeForRepo(repo, branch) {
+  if (EXPLICIT_SSLMODE) return DEFAULT_SSLMODE;
+  try { await gh(`/repos/${repo}/contents/package.json?ref=${encodeURIComponent(branch)}`); return 'no-verify'; } catch { return 'require'; }
+}
 async function linkPostgres(svc, appName, sslmode = DEFAULT_SSLMODE) {
   await dokku(['postgres:link', svc, appName]);
   const url = (await dokku(['config:get', appName, 'DATABASE_URL'])).trim();
@@ -657,8 +663,9 @@ app.post('/api/apps/from-github', wrap(async (req, res) => {
       const existing = lines(await dokku(['postgres:list']).catch(() => '')).includes(dbName);
       if (dbChoice === 'new' && existing) throw new Error(`Database "${dbName}" already exists`);
       if (!existing) { step(`Creating Postgres database ${dbName}`); await dokku(['postgres:create', dbName], '', { timeout: 5 * 60 * 1000 }); }
-      step(`Linking ${dbName} to ${name} (sets DATABASE_URL)`);
-      await linkPostgres(dbName, name);
+      const sslmode = await sslmodeForRepo(info.full_name, branch);
+      step(`Linking ${dbName} to ${name} (sets DATABASE_URL, sslmode=${sslmode})`);
+      await linkPostgres(dbName, name, sslmode);
       const split = await dbPartsConfig(name, Object.keys(env));
       if (split.length) { step(`Filling ${split.length} database variable(s) from the link`); await dokku(['config:set', '--no-restart', name, ...split]); }
     }
