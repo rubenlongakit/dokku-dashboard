@@ -1,6 +1,6 @@
 const express = require('express');
 const crypto = require('crypto');
-const { execFile } = require('child_process');
+const { execFile, spawn } = require('child_process');
 
 const {
   DOKKU_SSH_TARGET,
@@ -22,14 +22,18 @@ const ENV_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const KEY_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const PUBKEY_RE = /^(ssh-(rsa|ed25519)|ecdsa-sha2-nistp\d+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/=]+( [^\r\n]*)?$/;
 
-function dokku(args, input) {
+function sshArgsFor(args) {
   // dokku@host forced command takes args directly; other users need the dokku binary
   const remote = DOKKU_SSH_TARGET.startsWith('dokku@') ? args : ['dokku', ...args];
   const sshArgs = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new'];
   if (SSH_KEY_PATH) sshArgs.push('-i', SSH_KEY_PATH);
   sshArgs.push(DOKKU_SSH_TARGET, '--', ...remote.map((a) => `'${a.replace(/'/g, "'\\''")}'`));
+  return sshArgs;
+}
+
+function dokku(args, input) {
   return new Promise((resolve, reject) => {
-    const p = execFile('ssh', sshArgs, { timeout: 60000 }, (err, stdout, stderr) =>
+    const p = execFile('ssh', sshArgsFor(args), { timeout: 60000 }, (err, stdout, stderr) =>
       err ? reject(new Error((stderr || err.message).trim())) : resolve(stdout)
     );
     p.stdin.end(input || '');
@@ -162,6 +166,55 @@ app.get('/api/postgres/:svc', validSvc, wrap(async (req, res) => {
 app.delete('/api/postgres/:svc', validSvc, wrap(async (req, res) => {
   await dokku(['postgres:destroy', req.params.svc, '--force']);
   res.status(204).end();
+}));
+
+app.post('/api/postgres/:svc/:action(restart|expose|unexpose)', validSvc, wrap(async (req, res) => {
+  const { action, svc } = req.params;
+  const args = [`postgres:${action}`, svc];
+  if (action === 'expose' && req.body.port) {
+    const port = String(req.body.port);
+    if (!/^\d{1,5}$/.test(port) || +port < 1 || +port > 65535) return res.status(400).json({ error: 'Invalid port' });
+    args.push(port);
+  }
+  await dokku(args);
+  res.json({ ok: true });
+}));
+
+app.get('/api/postgres/:svc/logs', validSvc, wrap(async (req, res) => {
+  const num = Math.min(Math.max(parseInt(req.query.num, 10) || 100, 1), 1000);
+  res.type('text/plain').send(await dokku(['postgres:logs', req.params.svc, '--num', String(num)]));
+}));
+
+// Streams a dump through SSH so large databases are never buffered in memory
+app.get('/api/postgres/:svc/export', validSvc, (req, res) => {
+  const p = spawn('ssh', sshArgsFor(['postgres:export', req.params.svc]));
+  let err = '';
+  p.stderr.on('data', (d) => { err += d; });
+  p.on('error', (e) => res.headersSent ? res.destroy() : res.status(500).json({ error: e.message }));
+  p.stdout.once('data', (first) => {
+    res.set({ 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename="${req.params.svc}.dump"` });
+    res.write(first);
+    p.stdout.pipe(res);
+  });
+  p.on('close', (code) => {
+    if (res.headersSent) return res.end();
+    res.status(code === 0 ? 200 : 500).json(code === 0 ? { ok: true } : { error: err.trim() || 'Export failed' });
+  });
+  res.on('close', () => p.kill());
+});
+
+// Replaces the database contents with the uploaded dump
+app.post('/api/postgres/:svc/import', validSvc, express.raw({ type: '*/*', limit: '500mb' }), wrap(async (req, res) => {
+  if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: 'Empty dump' });
+  await new Promise((resolve, reject) => {
+    const p = spawn('ssh', sshArgsFor(['postgres:import', req.params.svc]));
+    let err = '';
+    p.stderr.on('data', (d) => { err += d; });
+    p.on('error', reject);
+    p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(err.trim() || 'Import failed'))));
+    p.stdin.end(req.body);
+  });
+  res.json({ ok: true });
 }));
 
 app.post('/api/postgres/:svc/link', validSvc, wrap(async (req, res) => {
