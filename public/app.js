@@ -58,11 +58,14 @@ const ago = (sec) => {
   if (d < 60) return 'just now';
   for (const [n, u] of [[86400, 'd'], [3600, 'h'], [60, 'm']]) if (d >= n) return `${Math.floor(d / n)}${u} ago`;
 };
+let deployInfo = { at: 0, data: {} };
 async function refreshStatus() {
   const infos = document.querySelectorAll('.live');
   const show = (text, cls) => infos.forEach((i) => { i.textContent = text; i.className = `hint live ${cls}`; });
   try {
-    const [states, deploys] = await Promise.all([api('/api/apps/status'), api('/api/apps/deploys').catch(() => ({}))]);
+    // deploy info changes rarely and costs another dokku call, so it is refreshed far less often than the status
+    if (Date.now() - deployInfo.at > 30000) deployInfo = { at: Date.now(), data: await api('/api/apps/deploys').catch(() => deployInfo.data) };
+    const states = await api('/api/apps/status'), deploys = deployInfo.data;
     for (const b of document.querySelectorAll('.live-status[data-app]')) if (states[b.dataset.app]) setBadge(b, states[b.dataset.app]);
     for (const s of document.querySelectorAll('.deployed[data-app]')) {
       const d = deploys[s.dataset.app] || {}, state = states[s.dataset.app], t = d.finished || d.started;
@@ -79,7 +82,7 @@ async function refreshStatus() {
 setInterval(() => {
   const watching = [...document.querySelectorAll('.live-status[data-app]')].some((b) => b.offsetParent);
   if (!document.hidden && watching) refreshStatus();
-}, 5000);
+}, 10000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - lastLive > 5000) refreshStatus(); });
 
 // Opens the app's first URL in a new tab. The tab is opened synchronously so popup blockers allow it.

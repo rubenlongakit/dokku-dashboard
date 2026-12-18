@@ -141,10 +141,10 @@ function recordDeploy(name, startedAt, ok) {
   fs.writeFileSync(DEPLOYS_FILE, JSON.stringify(data, null, 2), { mode: 0o600 });
 }
 
-// Unix time each app's git repo was last updated (push or git:sync), i.e. when its last deploy started; cached briefly
+// Unix time each app's git repo was last updated (push or git:sync), i.e. when its last deploy started; cached
 let deployCache = { at: 0, promise: null };
 app.get('/api/apps/deploys', wrap(async (req, res) => {
-  if (Date.now() - deployCache.at > 10000) {
+  if (Date.now() - deployCache.at > 60000) {
     deployCache = { at: Date.now(), promise: dokku(['git:report']).then((out) => {
       const result = {};
       let current = null;
@@ -164,14 +164,30 @@ app.get('/api/apps/deploys', wrap(async (req, res) => {
   res.json(out);
 }));
 
-// URLs of every app in one call (parallel ssh, cached) so the Open button can work without a round trip
+// URLs of every app from two dokku calls in total (not one per app), cached, so the Open button needs no round trip.
+// Apps without vhosts get no entry; the client then falls back to the per-app lookup.
 let urlsCache = { at: 0, promise: null };
+const reportSections = (out, kind) => {
+  const result = {};
+  let cur = null;
+  for (const l of lines(out)) {
+    const m = l.match(new RegExp(`^=====> (\\S+) ${kind} information`));
+    if (m) { cur = result[m[1]] = {}; continue; }
+    const i = l.indexOf(':');
+    if (cur && i > 0) cur[l.slice(0, i).trim().toLowerCase()] = l.slice(i + 1).trim();
+  }
+  return result;
+};
 app.get('/api/apps/urls', wrap(async (req, res) => {
   if (Date.now() - urlsCache.at > 30000) {
     urlsCache = { at: Date.now(), promise: (async () => {
-      const names = lines(await dokku(['apps:list'])).filter((l) => !l.startsWith('====='));
+      const [dom, certs] = await Promise.all([dokku(['domains:report']), dokku(['certs:report']).catch(() => '')]);
+      const ssl = reportSections(certs, 'certs');
       const out = {};
-      await Promise.all(names.map(async (n) => { out[n] = uniqueUrls(lines(await dokku(['urls', n]).catch(() => ''))); }));
+      for (const [n, r] of Object.entries(reportSections(dom, 'domains'))) {
+        const hosts = (r['domains app vhosts'] || '').split(/\s+/).filter(Boolean);
+        if (hosts.length) out[n] = hosts.map((h) => `${ssl[n] && ssl[n]['ssl enabled'] === 'true' ? 'https' : 'http'}://${h}`);
+      }
       return out;
     })() };
     urlsCache.promise.catch(() => { urlsCache.at = 0; });
@@ -348,8 +364,15 @@ function cpuPercent() {
 }
 const run = (cmd, args) => new Promise((resolve) => execFile(cmd, args, { timeout: 10000 }, (e, out) => resolve(e ? '' : out)));
 
+// Dokku commands are heavy (each loads its plugin scripts), so rarely-changing values are cached
+let versionCache = { at: 0, value: '' };
+async function dokkuVersion() {
+  if (!versionCache.value || Date.now() - versionCache.at > 10 * 60 * 1000) versionCache = { at: Date.now(), value: await dokku(['version']).catch(() => '') };
+  return versionCache.value;
+}
+
 app.get('/api/server/status', wrap(async (req, res) => {
-  const [dfOut, version] = await Promise.all([run('df', ['-kP', '/']), dokku(['version']).catch(() => '')]);
+  const [dfOut, version] = await Promise.all([run('df', ['-kP', '/']), dokkuVersion()]);
   const d = dfOut.trim().split('\n')[1]?.split(/\s+/);
   const disk = d ? { total: Number(d[1]) * 1024, used: Number(d[2]) * 1024 } : null;
   const total = os.totalmem(), free = os.freemem();
