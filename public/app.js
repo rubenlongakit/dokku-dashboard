@@ -55,6 +55,31 @@ async function showApp(name) {
     ctl.append(el('button', a, { onclick: guard(async () => { await post(`/api/apps/${name}/${a}`); refresh(); }) }));
   }
 
+  const ad = await api(`/api/apps/${name}/autodeploy`);
+  box.append(el('h4', 'Auto deploy (GitHub)'));
+  if (ad.config) {
+    const c = ad.config, l = c.last;
+    const p = el('p', '');
+    p.append(`Deploys ${c.repo} (${c.branch}) on every push. `,
+      ad.deploying ? el('span', 'deploying...', { className: 'badge warn' })
+        : l ? el('span', `last deploy ${l.ok ? 'ok' : 'failed'} ${new Date(l.at).toLocaleString()}`, { className: `badge ${l.ok ? 'ok' : 'warn'}` }) : '');
+    box.append(p);
+    if (l && !l.ok) box.append(el('pre', l.error));
+    const arow = el('div', '', { className: 'row' });
+    arow.append(el('button', 'Deploy now', { onclick: guard(async () => { await post(`/api/apps/${name}/autodeploy/run`); setTimeout(refresh, 1000); }) }),
+      el('button', 'Disable auto deploy', { onclick: guard(async () => { await api(`/api/apps/${name}/autodeploy`, { method: 'DELETE' }); refresh(); }) }));
+    box.append(arow);
+    box.append(el('p', ad.webhookConfigured
+      ? `Add a webhook in the GitHub repo (Settings > Webhooks): URL ${location.origin}/api/webhooks/github, content type application/json, secret = GITHUB_WEBHOOK_SECRET, event "push".`
+      : 'Set GITHUB_WEBHOOK_SECRET in .env and restart, then add a push webhook in the GitHub repo pointing at /api/webhooks/github.', { className: 'hint' }));
+  } else {
+    const aform = el('form', '', { className: 'row' });
+    const ar = el('input', '', { placeholder: 'owner/repo', required: true }), ab = el('input', '', { placeholder: 'branch', value: 'main', required: true });
+    aform.append(ar, ab, el('button', 'Enable auto deploy'));
+    aform.onsubmit = guard(async (e) => { e.preventDefault(); await api(`/api/apps/${name}/autodeploy`, { method: 'PUT', body: JSON.stringify({ repo: ar.value, branch: ab.value }) }); refresh(); });
+    box.append(aform);
+  }
+
   box.append(el('h4', 'Domains'));
   const dtable = el('table', '');
   for (const d of domains) {
@@ -233,15 +258,18 @@ async function showNewApp() {
     branch.value = r.default_branch;
   };
 
-  form.append(filter, sel, name, branch, el('div', '', {}), status);
-  form.children[4].append(submit);
+  const auto = el('input', '', { type: 'checkbox', checked: true });
+  const autoLabel = el('label', '', { className: 'hint' });
+  autoLabel.append(auto, ' Auto deploy on every push to this branch');
+  form.append(filter, sel, name, branch, autoLabel, el('div', '', {}), status);
+  form.children[5].append(submit);
   form.onsubmit = guard(async (e) => {
     e.preventDefault();
     if (!sel.value) throw new Error('Select a repository');
     submit.disabled = true;
     status.textContent = 'Creating the app and building it. This can take several minutes...';
     try {
-      const r = await post('/api/apps/from-github', { repo: sel.value, name: name.value, branch: branch.value });
+      const r = await post('/api/apps/from-github', { repo: sel.value, name: name.value, branch: branch.value, autoDeploy: auto.checked });
       status.textContent = `App "${r.name}" created and deployed.`;
       box.append(el('pre', r.output), el('button', 'Manage app', { className: 'primary', onclick: () => { location.hash = `app/${r.name}`; } }));
     } catch (err) {
