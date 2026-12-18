@@ -13,7 +13,7 @@ The server SSHes to your Dokku host (`DOKKU_SSH_TARGET`) with `SSH_KEY_PATH`. Us
 
 ## Features
 - List / create / destroy apps
-- Linking a Postgres database appends `sslmode=no-verify` to the app's `DATABASE_URL` (Dokku's Postgres uses a self-signed certificate, so strict TLS clients fail without it).
+- Linking a Postgres database sets `sslmode` on the app's `DATABASE_URL`. Dokku's Postgres uses a self-signed certificate, so strict TLS clients fail without it. Pick `require` for libpq clients (Python/psycopg2, Rails, Go) or `no-verify` for Node.js (libpq rejects `no-verify`). The default for new links and for create-from-GitHub is `require`; override with `DATABASE_SSLMODE`.
 - Create from GitHub can set a custom domain (`domains:set`, replacing the default one) before the first deploy; point its DNS A record at the server, then enable HTTPS on the Manage page.
 - Create from GitHub streams the build log live and can create and link a Postgres database (`DATABASE_URL`) before the first deploy, or link an existing one.
 - Create an app from a GitHub repository: pick a repo and branch, and Dokku clones and builds it (`git:sync --build`). Needs `GITHUB_TOKEN` in `.env` (private repos are cloned with it via `dokku git:auth`, which stores the token on the Dokku host).
