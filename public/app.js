@@ -69,7 +69,8 @@ async function showApp(name) {
     arow.append(el('button', 'Deploy now', { onclick: guard(async () => { await post(`/api/apps/${name}/autodeploy/run`); setTimeout(refresh, 1000); }) }),
       el('button', 'Disable auto deploy', { onclick: guard(async () => { await api(`/api/apps/${name}/autodeploy`, { method: 'DELETE' }); refresh(); }) }));
     box.append(arow);
-    box.append(el('p', ad.webhookConfigured
+    if (c.webhook) box.append(el('p', `GitHub webhook: ${c.webhook.message}`, { className: 'hint' }));
+    if (!ad.autoWebhook) box.append(el('p', ad.webhookConfigured
       ? `Add a webhook in the GitHub repo (Settings > Webhooks): URL ${location.origin}/api/webhooks/github, content type application/json, secret = GITHUB_WEBHOOK_SECRET, event "push".`
       : 'Set GITHUB_WEBHOOK_SECRET in .env and restart, then add a push webhook in the GitHub repo pointing at /api/webhooks/github.', { className: 'hint' }));
   } else {
