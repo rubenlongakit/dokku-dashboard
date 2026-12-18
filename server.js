@@ -303,10 +303,17 @@ app.post('/api/postgres/:svc/import', validSvc, express.raw({ type: '*/*', limit
   res.json({ ok: true });
 }));
 
+// Dokku's Postgres uses a self-signed certificate, so clients that verify TLS fail unless the URL says sslmode=no-verify
+async function linkPostgres(svc, appName) {
+  await dokku(['postgres:link', svc, appName]);
+  const url = (await dokku(['config:get', appName, 'DATABASE_URL'])).trim();
+  if (url && !/[?&]sslmode=/.test(url)) await dokku(['config:set', appName, `DATABASE_URL=${url}${url.includes('?') ? '&' : '?'}sslmode=no-verify`]);
+}
+
 app.post('/api/postgres/:svc/link', validSvc, wrap(async (req, res) => {
   const appName = String(req.body.app || '');
   if (!APP_RE.test(appName)) return res.status(400).json({ error: 'Invalid app name' });
-  await dokku(['postgres:link', req.params.svc, appName]);
+  await linkPostgres(req.params.svc, appName);
   res.json({ ok: true });
 }));
 
@@ -422,7 +429,7 @@ app.post('/api/apps/from-github', wrap(async (req, res) => {
       if (dbChoice === 'new' && existing) throw new Error(`Database "${dbName}" already exists`);
       if (!existing) { step(`Creating Postgres database ${dbName}`); await dokku(['postgres:create', dbName], '', { timeout: 5 * 60 * 1000 }); }
       step(`Linking ${dbName} to ${name} (sets DATABASE_URL)`);
-      await dokku(['postgres:link', dbName, name]);
+      await linkPostgres(dbName, name);
     }
     if (info.private) await dokku(['git:auth', 'github.com', info.owner.login, GITHUB_TOKEN]);
     step(`Deploying ${info.full_name}@${branch}`);
