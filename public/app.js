@@ -391,7 +391,7 @@ const loadUpdate = guard(async () => {
 });
 $('checkUpdates').onclick = loadUpdate;
 
-const TABS = ['apps', 'databases', 'keys', 'updates'];
+const TABS = ['apps', 'databases', 'keys', 'server', 'updates'];
 
 async function showNewApp() {
   const box = $('page'); box.replaceChildren(backButton('apps', 'apps'), el('h3', 'Create app from GitHub'));
@@ -485,11 +485,44 @@ function selectTab(name) {
   }
   for (const p of document.querySelectorAll('.panel')) p.hidden = p.dataset.panel !== name;
   history.replaceState(null, '', `#${name}`);
+  if (name === 'server') loadServer();
   if (name === 'updates' && !$('updateInfo').hasChildNodes()) loadUpdate();
 }
 for (const t of document.querySelectorAll('.tab')) t.onclick = () => selectTab(t.dataset.tab);
 
-// Hash routes: #apps | #databases | #keys | #updates | #app/<name> | #db/<name> | #new-app
+const fmtBytes = (n) => n >= 1e12 ? `${(n / 1e12).toFixed(1)} TB` : n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`;
+const fmtUptime = (s) => { const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return `${d ? `${d}d ` : ''}${h}h ${m}m`; };
+function meter(label, pct, detail) {
+  const m = el('div', '', { className: 'meter' });
+  const bar = el('div', '', { className: `bar ${pct >= 90 ? 'danger' : pct >= 75 ? 'warn' : ''}` });
+  const fill = el('span', ''); fill.style.width = `${Math.min(100, pct)}%`; bar.append(fill);
+  m.append(el('div', '', { className: 'meter-head' }), bar);
+  m.firstChild.append(el('strong', label), el('span', `${pct.toFixed(0)}% · ${detail}`, { className: 'hint' }));
+  return m;
+}
+let serverTimer = null;
+async function loadServer() {
+  clearInterval(serverTimer);
+  const box = $('serverInfo');
+  const render = async () => {
+    const s = await api('/api/server/status');
+    box.replaceChildren();
+    const tiles = el('div', '', { className: 'tiles' });
+    for (const [k, v] of [['Host', s.hostname], ['Uptime', fmtUptime(s.uptime)], ['Dokku', s.dokku || 'unknown'], ['Load (1/5/15m)', s.load.map((x) => x.toFixed(2)).join(' / ')]]) {
+      const t = el('div', '', { className: 'tile' }); t.append(el('span', k, { className: 'hint' }), el('strong', v)); tiles.append(t);
+    }
+    box.append(tiles, meter('CPU', s.cpu, `${s.cores} cores`), meter('Memory', s.memory.used / s.memory.total * 100, `${fmtBytes(s.memory.used)} of ${fmtBytes(s.memory.total)}`));
+    if (s.disk) box.append(meter('Disk (/)', s.disk.used / s.disk.total * 100, `${fmtBytes(s.disk.used)} of ${fmtBytes(s.disk.total)}`));
+    document.querySelector('#server-section .live').textContent = `live, updated ${new Date().toLocaleTimeString()}`;
+  };
+  try { await render(); } catch (e) { $('err').textContent = e.message; $('err').hidden = false; }
+  serverTimer = setInterval(() => {
+    if (document.hidden || $('server-section').hidden) return clearInterval(serverTimer);
+    render().catch(() => {});
+  }, 5000);
+}
+
+// Hash routes: #apps | #databases | #keys | #server | #updates | #app/<name> | #db/<name> | #new-app
 let onPage = false;
 function route() {
   const h = location.hash.slice(1);
