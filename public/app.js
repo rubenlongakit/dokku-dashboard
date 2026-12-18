@@ -590,6 +590,9 @@ async function showNewApp() {
     } catch { /* optional prefill */ }
   };
   sel.addEventListener('change', () => setTimeout(loadEnv, 0));
+  dbSel.addEventListener('change', () => {
+    if (dbSel.value) envBox.value = envBox.value.split('\n').filter((l) => !/^\s*(export\s+)?DATABASE_URL\s*=/.test(l)).join('\n');
+  });
   const submitRow = el('div', '', {});
   form.append(filter, sel, name, branch, domain, dbLabel, envHint, envBox, autoLabel, submitRow, status);
   submitRow.append(submit);
