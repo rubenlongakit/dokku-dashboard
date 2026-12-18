@@ -16,17 +16,65 @@ const loadApps = guard(async () => {
     const li = el('li', '');
     li.append(el('span', name));
     const box = el('span', '');
-    box.append(el('button', 'Instructions', { onclick: guard(() => showInstructions(name)) }), ' ',
-      el('button', 'Delete', { onclick: guard(async () => { if (confirm(`Destroy ${name}?`)) { await api(`/api/apps/${name}`, { method: 'DELETE' }); loadApps(); } }) }));
+    box.append(el('button', 'Manage', { onclick: guard(() => showApp(name)) }),
+      el('button', 'Delete', { onclick: guard(async () => { if (confirm(`Destroy ${name}?`)) { await api(`/api/apps/${name}`, { method: 'DELETE' }); $('detail').replaceChildren(); loadApps(); loadDbs(); } }) }));
     li.append(box); ul.append(li);
   }
 });
 
-async function showInstructions(name) {
-  const { steps } = await api(`/api/apps/${name}/instructions`);
-  const box = $('instructions'); box.replaceChildren(el('h3', `Deploy ${name}`));
+const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+
+async function showApp(name) {
+  const [info, config, { steps }] = await Promise.all([
+    api(`/api/apps/${name}/info`), api(`/api/apps/${name}/config`), api(`/api/apps/${name}/instructions`)]);
+  const box = $('detail'); box.replaceChildren(el('h3', `App: ${name}`));
+  const refresh = () => guard(() => showApp(name))();
+
+  box.append(el('p', `Status: ${info.report.Running === 'true' ? 'running' : 'not running'}${info.report.Deployed === 'false' ? ' (not deployed yet)' : ''}`));
+  if (info.urls.length) box.append(el('p', `URLs: ${info.urls.join(', ')}`));
+  for (const a of ['restart', 'start', 'stop', 'rebuild']) {
+    box.append(el('button', a, { onclick: guard(async () => { await post(`/api/apps/${name}/${a}`); refresh(); }) }));
+  }
+
+  box.append(el('h4', 'Environment variables'));
+  const table = el('table', '');
+  for (const [k, v] of Object.entries(config)) {
+    const tr = el('tr', ''), kc = el('td', k), vc = el('td', v), ac = el('td', '');
+    ac.append(el('button', 'Unset', { onclick: guard(async () => { await api(`/api/apps/${name}/config/${k}`, { method: 'DELETE' }); refresh(); }) }));
+    tr.append(kc, vc, ac); table.append(tr);
+  }
+  box.append(table);
+  const form = el('form', ''), ki = el('input', '', { placeholder: 'KEY', required: true }), vi = el('input', '', { placeholder: 'value' });
+  form.append(ki, vi, el('button', 'Set variable'));
+  form.onsubmit = guard(async (e) => { e.preventDefault(); await api(`/api/apps/${name}/config`, { method: 'PUT', body: JSON.stringify({ key: ki.value, value: vi.value }) }); refresh(); });
+  box.append(form);
+
+  box.append(el('h4', 'Logs'));
+  const logs = el('pre', '');
+  box.append(el('button', 'Load last 100 lines', { onclick: guard(async () => { logs.textContent = await (await fetch(`/api/apps/${name}/logs?num=100`)).text(); }) }), logs);
+
+  box.append(el('h4', 'Deploy instructions'));
   for (const s of steps) box.append(el('p', s.title), el('pre', s.cmd));
 }
+
+const loadDbs = guard(async () => {
+  const [dbs, apps] = await Promise.all([api('/api/postgres'), api('/api/apps')]);
+  const ul = $('dbs'); ul.replaceChildren();
+  for (const db of dbs) {
+    const li = el('li', '');
+    const left = el('span', `${db.name} — linked: ${db.apps.join(', ') || 'none'}`);
+    const right = el('span', '');
+    const sel = el('select', '');
+    for (const a of apps) sel.append(el('option', a, { value: a }));
+    right.append(sel,
+      el('button', 'Link', { onclick: guard(async () => { await post(`/api/postgres/${db.name}/link`, { app: sel.value }); loadDbs(); }) }),
+      el('button', 'Unlink', { onclick: guard(async () => { await post(`/api/postgres/${db.name}/unlink`, { app: sel.value }); loadDbs(); }) }),
+      el('button', 'Info', { onclick: guard(async () => { const i = await api(`/api/postgres/${db.name}`); alert(Object.entries(i).map(([k, v]) => `${k}: ${v}`).join('\n')); }) }),
+      el('button', 'Delete', { onclick: guard(async () => { if (confirm(`Destroy database ${db.name} and its data?`)) { await api(`/api/postgres/${db.name}`, { method: 'DELETE' }); loadDbs(); } }) }));
+    li.append(left, right); ul.append(li);
+  }
+});
+$('dbForm').onsubmit = guard(async (e) => { e.preventDefault(); await post('/api/postgres', { name: $('dbName').value }); e.target.reset(); loadDbs(); });
 
 const loadKeys = guard(async () => {
   const ul = $('keys'); ul.replaceChildren();

@@ -17,6 +17,8 @@ if (!DASHBOARD_PASSWORD || !DOKKU_SSH_TARGET) {
 }
 
 const APP_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const SVC_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+const ENV_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const KEY_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const PUBKEY_RE = /^(ssh-(rsa|ed25519)|ecdsa-sha2-nistp\d+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/=]+( [^\r\n]*)?$/;
 
@@ -85,6 +87,96 @@ app.get('/api/apps/:name/instructions', (req, res) => {
     ],
   });
 });
+
+// --- App details, lifecycle, config ---
+const validApp = (req, res, next) =>
+  APP_RE.test(req.params.name) ? next() : res.status(400).json({ error: 'Invalid app name' });
+
+// Parses "Key:   value" report lines into an object
+const parseReport = (out) => {
+  const obj = {};
+  for (const l of lines(out)) {
+    const i = l.indexOf(':');
+    if (i > 0 && !l.startsWith('=====>')) obj[l.slice(0, i).trim()] = l.slice(i + 1).trim();
+  }
+  return obj;
+};
+
+app.get('/api/apps/:name/info', validApp, wrap(async (req, res) => {
+  const n = req.params.name;
+  const [ps, urls] = await Promise.all([dokku(['ps:report', n]), dokku(['urls', n]).catch(() => '')]);
+  res.json({ report: parseReport(ps), urls: lines(urls) });
+}));
+
+app.post('/api/apps/:name/:action(restart|stop|start|rebuild)', validApp, wrap(async (req, res) => {
+  await dokku([`ps:${req.params.action}`, req.params.name]);
+  res.json({ ok: true });
+}));
+
+app.get('/api/apps/:name/logs', validApp, wrap(async (req, res) => {
+  const num = Math.min(Math.max(parseInt(req.query.num, 10) || 100, 1), 1000);
+  res.type('text/plain').send(await dokku(['logs', req.params.name, '--num', String(num)]));
+}));
+
+app.get('/api/apps/:name/config', validApp, wrap(async (req, res) => {
+  res.json(parseReport(await dokku(['config:show', req.params.name])));
+}));
+
+app.put('/api/apps/:name/config', validApp, wrap(async (req, res) => {
+  const { key, value } = req.body;
+  if (!ENV_RE.test(String(key))) return res.status(400).json({ error: 'Invalid variable name' });
+  await dokku(['config:set', req.params.name, `${key}=${String(value ?? '')}`]);
+  res.json({ ok: true });
+}));
+
+app.delete('/api/apps/:name/config/:key', validApp, wrap(async (req, res) => {
+  if (!ENV_RE.test(req.params.key)) return res.status(400).json({ error: 'Invalid variable name' });
+  await dokku(['config:unset', req.params.name, req.params.key]);
+  res.status(204).end();
+}));
+
+// --- PostgreSQL (dokku-postgres plugin) ---
+const validSvc = (req, res, next) =>
+  SVC_RE.test(req.params.svc) ? next() : res.status(400).json({ error: 'Invalid service name' });
+
+app.get('/api/postgres', wrap(async (req, res) => {
+  const names = lines(await dokku(['postgres:list'])).filter((l) => !l.startsWith('=====>') && SVC_RE.test(l));
+  const services = await Promise.all(names.map(async (name) => ({
+    name,
+    apps: lines(await dokku(['postgres:links', name]).catch(() => '')).filter((l) => APP_RE.test(l)),
+  })));
+  res.json(services);
+}));
+
+app.post('/api/postgres', wrap(async (req, res) => {
+  const name = String(req.body.name || '');
+  if (!SVC_RE.test(name)) return res.status(400).json({ error: 'Invalid service name' });
+  await dokku(['postgres:create', name]);
+  res.status(201).json({ name });
+}));
+
+app.get('/api/postgres/:svc', validSvc, wrap(async (req, res) => {
+  res.json(parseReport(await dokku(['postgres:info', req.params.svc])));
+}));
+
+app.delete('/api/postgres/:svc', validSvc, wrap(async (req, res) => {
+  await dokku(['postgres:destroy', req.params.svc, '--force']);
+  res.status(204).end();
+}));
+
+app.post('/api/postgres/:svc/link', validSvc, wrap(async (req, res) => {
+  const appName = String(req.body.app || '');
+  if (!APP_RE.test(appName)) return res.status(400).json({ error: 'Invalid app name' });
+  await dokku(['postgres:link', req.params.svc, appName]);
+  res.json({ ok: true });
+}));
+
+app.post('/api/postgres/:svc/unlink', validSvc, wrap(async (req, res) => {
+  const appName = String(req.body.app || '');
+  if (!APP_RE.test(appName)) return res.status(400).json({ error: 'Invalid app name' });
+  await dokku(['postgres:unlink', req.params.svc, appName]);
+  res.json({ ok: true });
+}));
 
 app.get('/api/keys', wrap(async (req, res) => {
   const out = await dokku(['ssh-keys:list']);
