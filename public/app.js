@@ -5,6 +5,7 @@ const el = (tag, text, props = {}) => {
   if (tag === 'button' && DANGER.test(text)) node.classList.add('danger');
   return node;
 };
+const loadingNode = (tag = 'p') => { const n = el(tag, ' Loading...', { className: 'hint loading' }); n.prepend(el('span', '', { className: 'spinner' })); return n; };
 const emptyState = (ul, text) => ul.append(el('li', text, { className: 'empty' }));
 
 async function api(path, opts = {}) {
@@ -23,16 +24,19 @@ const guard = (fn) => async (...a) => {
   const locked = [...(form ? form.querySelectorAll('input,select,button') : btn ? [btn] : [])].filter((c) => !c.disabled);
   locked.forEach((c) => { c.disabled = true; });
   if (btn) btn.classList.add('busy');
-  try { await fn(...a); } catch (e) { err.textContent = e.message; err.hidden = false; }
-  finally {
+  try { await fn(...a); } catch (e) {
+    document.querySelectorAll('.loading').forEach((n) => n.remove());
+    err.textContent = e.message; err.hidden = false;
+  } finally {
     locked.forEach((c) => { if (!c.dataset.keepDisabled) c.disabled = false; });
     if (btn) btn.classList.remove('busy');
   }
 };
 
 const loadApps = guard(async () => {
-  const ul = $('apps'); ul.replaceChildren();
+  const ul = $('apps'); ul.replaceChildren(loadingNode('li'));
   const names = await api('/api/apps');
+  ul.replaceChildren(); // also clears rows from an overlapping load
   if (!names.length) emptyState(ul, 'No apps yet. Create one above.');
   for (const name of names) {
     const li = el('li', '');
@@ -173,8 +177,9 @@ async function showDb(name) {
 }
 
 const loadDbs = guard(async () => {
+  const ul = $('dbs'); ul.replaceChildren(loadingNode('li'));
   const [dbs, apps] = await Promise.all([api('/api/postgres'), api('/api/apps')]);
-  const ul = $('dbs'); ul.replaceChildren();
+  ul.replaceChildren();
   if (!dbs.length) emptyState(ul, 'No databases yet. Create one above (needs the dokku-postgres plugin).');
   for (const db of dbs) {
     const li = el('li', '');
@@ -194,8 +199,9 @@ const loadDbs = guard(async () => {
 $('dbForm').onsubmit = guard(async (e) => { e.preventDefault(); await post('/api/postgres', { name: $('dbName').value }); e.target.reset(); loadDbs(); });
 
 const loadKeys = guard(async () => {
-  const ul = $('keys'); ul.replaceChildren();
+  const ul = $('keys'); ul.replaceChildren(loadingNode('li'));
   const keys = await api('/api/keys');
+  ul.replaceChildren();
   if (!keys.length) emptyState(ul, 'No SSH keys registered.');
   for (const k of keys) {
     const li = el('li', '');
@@ -210,7 +216,7 @@ const loadKeys = guard(async () => {
 $('appForm').onsubmit = guard(async (e) => { e.preventDefault(); await api('/api/apps', { method: 'POST', body: JSON.stringify({ name: $('appName').value }) }); $('appName').value = ''; loadApps(); });
 $('keyForm').onsubmit = guard(async (e) => { e.preventDefault(); await api('/api/keys', { method: 'POST', body: JSON.stringify({ name: $('keyName').value, key: $('keyValue').value }) }); e.target.reset(); loadKeys(); });
 const loadUpdate = guard(async () => {
-  const box = $('updateInfo'); box.replaceChildren(el('p', 'Checking...', { className: 'hint' }));
+  const box = $('updateInfo'); box.replaceChildren(loadingNode());
   const s = await api('/api/update/status');
   box.replaceChildren(el('p', `Current: ${s.current} on ${s.branch}`));
   if (s.error) box.append(el('p', s.error, { className: 'hint' }));
@@ -240,7 +246,7 @@ const TABS = ['apps', 'databases', 'keys', 'updates'];
 
 async function showNewApp() {
   const box = $('page'); box.replaceChildren(backButton('apps', 'apps'), el('h3', 'Create app from GitHub'));
-  const { configured, repos } = await api('/api/github/repos');
+  const [{ configured, repos }, dbs] = await Promise.all([api('/api/github/repos'), api('/api/postgres').catch(() => null)]);
   if (!configured) {
     box.append(el('p', 'GitHub is not connected. Add a personal access token to the dashboard\'s .env and restart it:'),
       el('pre', 'GITHUB_TOKEN=ghp_xxx'));
@@ -270,24 +276,55 @@ async function showNewApp() {
     branch.value = r.default_branch;
   };
 
+  const dbSel = el('select', '');
+  dbSel.append(el('option', 'No database', { value: '' }), el('option', 'Create a new Postgres database (<app>-db) and link it', { value: 'new' }));
+  for (const d of dbs || []) dbSel.append(el('option', `Link existing database: ${d.name}`, { value: d.name }));
+  const dbLabel = el('label', '', { className: 'hint' });
+  dbLabel.append('Database ', dbs ? '' : '(needs the dokku-postgres plugin) ', dbSel);
+  dbSel.disabled = !dbs;
   const auto = el('input', '', { type: 'checkbox', checked: true });
   const autoLabel = el('label', '', { className: 'hint' });
   autoLabel.append(auto, ' Auto deploy on every push to this branch');
-  form.append(filter, sel, name, branch, autoLabel, el('div', '', {}), status);
-  form.children[5].append(submit);
+  const domain = el('input', '', { placeholder: 'domain (optional), e.g. app.example.com' });
+  const submitRow = el('div', '', {});
+  form.append(filter, sel, name, branch, domain, dbLabel, autoLabel, submitRow, status);
+  submitRow.append(submit);
   form.onsubmit = guard(async (e) => {
     e.preventDefault();
     if (!sel.value) throw new Error('Select a repository');
     status.textContent = 'Creating the app and building it. This can take several minutes...';
+    const log = el('pre', '', { className: 'log' });
+    box.append(log);
+    const done = () => { status.textContent = ''; };
+    let result;
     try {
-      const r = await post('/api/apps/from-github', { repo: sel.value, name: name.value, branch: branch.value, autoDeploy: auto.checked });
-      status.textContent = `App "${r.name}" created and deployed.`;
-      form.querySelectorAll('input,select,button').forEach((c) => { c.dataset.keepDisabled = '1'; });
-      box.append(el('pre', r.output), el('button', 'Manage app', { className: 'primary', onclick: () => { location.hash = `app/${r.name}`; } }));
+      const r = await fetch('/api/apps/from-github', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repo: sel.value, name: name.value, branch: branch.value, autoDeploy: auto.checked, database: dbSel.value, domain: domain.value }),
+      });
+      if (!r.ok) throw new Error((await r.json()).error || r.statusText);
+      const reader = r.body.getReader(), dec = new TextDecoder();
+      let text = '';
+      for (;;) {
+        const { value, done: end } = await reader.read();
+        if (end) break;
+        text += dec.decode(value, { stream: true });
+        const shown = text.split('\n::RESULT::')[0];
+        const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
+        log.textContent = shown;
+        if (atBottom) log.scrollTop = log.scrollHeight;
+      }
+      const m = text.match(/::RESULT::(.*)\s*$/);
+      result = m ? JSON.parse(m[1]) : { ok: false, error: 'Connection lost before the deploy finished' };
     } catch (err) {
-      status.textContent = '';
+      log.remove(); done(); submit.disabled = false;
       throw err;
     }
+    done();
+    if (!result.ok) { submit.disabled = false; throw new Error(result.error); }
+    status.textContent = `App "${result.name}" created and deployed.`;
+    form.querySelectorAll('input,select,button').forEach((c) => { c.dataset.keepDisabled = '1'; });
+    box.append(el('button', 'Manage app', { className: 'primary', onclick: () => { location.hash = `app/${result.name}`; } }));
   });
   box.append(form, el('p', 'Dokku clones the repository and builds it (Dockerfile, buildpack, etc.). Private repositories use the server\'s GITHUB_TOKEN.', { className: 'hint' }));
 }
@@ -317,7 +354,7 @@ function route() {
     $('tabs').hidden = true;
     for (const p of document.querySelectorAll('.panel')) p.hidden = true;
     page.hidden = false;
-    page.replaceChildren(el('p', 'Loading...', { className: 'hint' }));
+    page.replaceChildren(loadingNode());
     window.scrollTo(0, 0);
     guard(view)();
     return;

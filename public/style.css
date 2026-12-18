@@ -60,3 +60,5 @@ td:last-child{text-align:right;white-space:nowrap}
 button:disabled{opacity:.6;cursor:not-allowed}
 button.busy::before{content:"";display:inline-block;width:.8em;height:.8em;margin-right:.5em;vertical-align:-.1em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
+pre.log{max-height:22rem;overflow:auto;white-space:pre-wrap;word-break:break-word}
+.spinner{display:inline-block;width:.9em;height:.9em;margin-right:.5em;vertical-align:-.15em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite}
