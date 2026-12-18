@@ -331,54 +331,139 @@ async function showApp(name) {
   for (const s of steps) box.append(el('p', s.title), el('pre', s.cmd));
 }
 
+const dbBadge = (status) => {
+  const ok = /running/i.test(status);
+  return el('span', status, { className: `badge ${ok ? 'ok' : 'warn'}` });
+};
+const copyButton = (text) => el('button', 'Copy', { onclick: async (e) => {
+  try { await navigator.clipboard.writeText(text); e.target.textContent = 'Copied'; } catch { e.target.textContent = 'Copy failed'; }
+  setTimeout(() => { e.target.textContent = 'Copy'; }, 1500);
+} });
+const sslOptions = [['require', 'SSL: require'], ['no-verify', 'SSL: no-verify (Node)'], ['disable', 'SSL: disable'], ['none', 'URL unchanged']];
+
 async function showDb(name) {
-  const info = await api(`/api/postgres/${name}`);
-  const box = $('page'); box.replaceChildren(backButton('databases', 'databases'), el('h3', `Database: ${name}`));
+  const [info, all] = await Promise.all([api(`/api/postgres/${name}`), api('/api/postgres').catch(() => [])]);
+  const apps = await api('/api/apps').catch(() => []);
+  const me = all.find((d) => d.name === name) || { apps: [] };
+  const page = $('page');
+  page.replaceChildren(backButton('databases', 'databases'));
   const refresh = () => guard(() => showDb(name))();
+  const section = (title) => { const c = el('div', '', { className: 'section' }); c.append(el('h4', title)); page.append(c); return c; };
+
+  const head = el('div', '', { className: 'app-head' }), title = el('div', '', { className: 'app-title' });
+  title.append(el('h3', name), dbBadge(info.Status || 'unknown'));
+  head.append(title);
+  const chips = el('div', '', { className: 'chips' });
+  if (!me.apps.length) chips.append(el('span', 'not linked to any app', { className: 'hint' }));
+  for (const a of me.apps) {
+    const chip = el('span', a, { className: 'chip' });
+    chip.append(el('button', '\u00d7', { className: 'chip-x', title: `Unlink ${a}`, onclick: guard(async () => { if (confirm(`Unlink ${name} from ${a}?`)) { await post(`/api/postgres/${name}/unlink`, { app: a }); refresh(); } }) }));
+    chips.append(chip);
+  }
+  head.append(chips);
+  page.append(head);
+
+  const tiles = el('div', '', { className: 'tiles' });
+  for (const [k, v] of [['Version', info.Version], ['Status', info.Status], ['Exposed ports', info['Exposed ports'] || '-'], ['Internal IP', info['Internal ip']]]) {
+    if (!v) continue;
+    const t = el('div', '', { className: 'tile' }); t.append(el('span', k, { className: 'hint' }), el('strong', v)); tiles.append(t);
+  }
+  page.append(tiles);
+
+  let box = section('Connection');
+  const dsn = info.Dsn || '';
+  if (dsn) {
+    const shown = el('code', dsn.replace(/:[^:@/]+@/, ':\u2022\u2022\u2022\u2022\u2022\u2022@'), { className: 'dsn' });
+    let visible = false;
+    const row = el('div', '', { className: 'row' });
+    row.append(shown, el('button', 'Show', { onclick: (e) => { visible = !visible; shown.textContent = visible ? dsn : dsn.replace(/:[^:@/]+@/, ':\u2022\u2022\u2022\u2022\u2022\u2022@'); e.target.textContent = visible ? 'Hide' : 'Show'; } }), copyButton(dsn));
+    box.append(row, el('p', 'Linking this database to an app sets DATABASE_URL automatically.', { className: 'hint' }));
+  }
   const table = el('table', '');
-  for (const [k, v] of Object.entries(info)) { const tr = el('tr', ''); tr.append(el('td', k), el('td', v)); table.append(tr); }
+  for (const [k, v] of Object.entries(info)) {
+    if (k === 'Dsn') continue;
+    const tr = el('tr', ''); tr.append(el('td', k), el('td', v)); table.append(tr);
+  }
   box.append(table);
 
-  box.append(el('button', 'Restart', { onclick: guard(async () => { await post(`/api/postgres/${name}/restart`); refresh(); }) }));
-  const port = el('input', '', { placeholder: 'host port (optional)', style: 'width:12rem' });
-  box.append(port,
-    el('button', 'Expose', { onclick: guard(async () => { await post(`/api/postgres/${name}/expose`, port.value ? { port: port.value } : {}); refresh(); }) }),
-    el('button', 'Unexpose', { onclick: guard(async () => { await post(`/api/postgres/${name}/unexpose`); refresh(); }) }));
-  box.append(el('p', 'Exposing publishes the database port on the server; make sure your firewall only allows trusted IPs.'));
+  box = section('Link to an app');
+  const free = apps.filter((a) => !me.apps.includes(a));
+  if (!free.length) box.append(el('p', apps.length ? 'Every app is already linked.' : 'No apps yet.', { className: 'hint' }));
+  else {
+    const sel = el('select', ''), ssl = el('select', '', { title: 'sslmode written to DATABASE_URL: require for Python/Rails/Go, no-verify for Node.js' }), row = el('div', '', { className: 'row' });
+    for (const a of free) sel.append(el('option', a, { value: a }));
+    for (const [v, l] of sslOptions) ssl.append(el('option', l, { value: v }));
+    row.append(sel, ssl, el('button', 'Link', { className: 'primary', onclick: guard(async () => { await post(`/api/postgres/${name}/link`, { app: sel.value, sslmode: ssl.value }); refresh(); }) }));
+    box.append(row);
+  }
 
-  box.append(el('h4', 'Backup'), el('a', 'Download dump', { href: `/api/postgres/${name}/export` }));
-  const file = el('input', '', { type: 'file' });
-  box.append(el('h4', 'Restore'), file, el('button', 'Import dump (overwrites data)', { onclick: guard(async () => {
+  box = section('Network');
+  const port = el('input', '', { placeholder: 'host port (optional)', inputMode: 'numeric' }), nrow = el('div', '', { className: 'row' });
+  nrow.append(port,
+    el('button', 'Expose', { onclick: guard(async () => { await post(`/api/postgres/${name}/expose`, port.value ? { port: port.value } : {}); refresh(); }) }),
+    el('button', 'Unexpose', { onclick: guard(async () => { await post(`/api/postgres/${name}/unexpose`); refresh(); }) }),
+    el('button', 'Restart', { onclick: guard(async () => { await post(`/api/postgres/${name}/restart`); refresh(); }) }));
+  box.append(nrow, el('p', 'Exposing publishes the database port on the server; make sure your firewall only allows trusted IPs.', { className: 'hint' }));
+
+  box = section('Backup & restore');
+  const file = el('input', '', { type: 'file' }), brow = el('div', '', { className: 'row' });
+  brow.append(el('a', 'Download dump', { href: `/api/postgres/${name}/export`, className: 'btn' }));
+  box.append(brow);
+  const rrow = el('div', '', { className: 'row' });
+  rrow.append(file, el('button', 'Import dump (overwrites data)', { onclick: guard(async () => {
     if (!file.files[0] || !confirm(`Overwrite ${name} with this dump?`)) return;
     const r = await fetch(`/api/postgres/${name}/import`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file.files[0] });
     if (!r.ok) throw new Error((await r.json()).error);
     alert('Import complete');
   }) }));
+  box.append(rrow);
 
-  const logs = el('pre', '');
-  box.append(el('h4', 'Logs'), el('button', 'Load last 100 lines', { onclick: guard(async () => { logs.textContent = await (await fetch(`/api/postgres/${name}/logs?num=100`)).text(); }) }), logs);
+  box = section('Logs');
+  const logs = el('pre', '', { className: 'log' });
+  box.append(el('button', 'Refresh last 100 lines', { onclick: guard(async () => { logs.textContent = await (await fetch(`/api/postgres/${name}/logs?num=100`)).text(); }) }), logs);
+
+  box = section('Danger zone');
+  box.classList.add('danger-zone');
+  box.append(el('p', 'Destroying a database permanently deletes its data.', { className: 'hint' }),
+    el('button', 'Delete database', { onclick: guard(async () => {
+      if (!confirm(`Destroy database ${name} and its data?`)) return;
+      await api(`/api/postgres/${name}`, { method: 'DELETE' });
+      location.hash = 'databases';
+    }) }));
 }
 
 const loadDbs = guard(async () => {
-  const ul = $('dbs'); ul.replaceChildren(loadingNode('li'));
+  const grid = $('dbs'); grid.replaceChildren(loadingNode());
   const [dbs, apps] = await Promise.all([api('/api/postgres'), api('/api/apps')]);
-  ul.replaceChildren();
-  if (!dbs.length) emptyState(ul, 'No databases yet. Create one above (needs the dokku-postgres plugin).');
+  grid.replaceChildren();
+  if (!dbs.length) grid.append(el('p', 'No databases yet. Create one above (needs the dokku-postgres plugin).', { className: 'empty' }));
   for (const db of dbs) {
-    const li = el('li', '');
-    const left = el('span', '');
-    left.append(el('span', db.name, { className: 'name' }), el('span', `linked: ${db.apps.join(', ') || 'none'}`, { className: 'sub' }));
-    const right = el('span', '', { className: 'actions' });
-    const sel = el('select', '');
-    for (const a of apps) sel.append(el('option', a, { value: a }));
-    const ssl = el('select', '', { title: 'sslmode written to DATABASE_URL' });
-    for (const [v, l] of [['require', 'sslmode=require (Python, Rails, Go...)'], ['no-verify', 'sslmode=no-verify (Node.js)'], ['disable', 'sslmode=disable'], ['none', 'leave URL unchanged']]) ssl.append(el('option', l, { value: v }));
-    right.append(sel, ssl,
-      el('button', 'Link', { onclick: guard(async () => { await post(`/api/postgres/${db.name}/link`, { app: sel.value, sslmode: ssl.value }); loadDbs(); }) }),
-      el('button', 'Unlink', { onclick: guard(async () => { await post(`/api/postgres/${db.name}/unlink`, { app: sel.value }); loadDbs(); }) }),
-      el('button', 'Manage', { onclick: () => { location.hash = `db/${db.name}`; } }),
+    const card = el('div', '', { className: 'db-card' });
+    const top = el('div', '', { className: 'db-top' });
+    top.append(el('strong', db.name, { className: 'db-name' }), dbBadge(db.status));
+    card.append(top);
+    if (db.version) card.append(el('div', db.version + (db.exposed ? ` \u00b7 exposed on ${db.exposed}` : ''), { className: 'hint' }));
+    const chips = el('div', '', { className: 'chips' });
+    if (!db.apps.length) chips.append(el('span', 'not linked', { className: 'hint' }));
+    for (const a of db.apps) {
+      const chip = el('span', a, { className: 'chip' });
+      chip.append(el('button', '\u00d7', { className: 'chip-x', title: `Unlink ${a}`, onclick: guard(async () => { if (confirm(`Unlink ${db.name} from ${a}?`)) { await post(`/api/postgres/${db.name}/unlink`, { app: a }); loadDbs(); } }) }));
+      chips.append(chip);
+    }
+    card.append(chips);
+    const free = apps.filter((a) => !db.apps.includes(a));
+    if (free.length) {
+      const sel = el('select', ''), ssl = el('select', '', { title: 'sslmode written to DATABASE_URL: require for Python/Rails/Go, no-verify for Node.js' }), row = el('div', '', { className: 'row' });
+      for (const a of free) sel.append(el('option', a, { value: a }));
+      for (const [v, l] of sslOptions) ssl.append(el('option', l, { value: v }));
+      row.append(sel, ssl, el('button', 'Link', { onclick: guard(async () => { await post(`/api/postgres/${db.name}/link`, { app: sel.value, sslmode: ssl.value }); loadDbs(); }) }));
+      card.append(row);
+    }
+    const foot = el('div', '', { className: 'toolbar' });
+    foot.append(el('button', 'Manage', { className: 'primary', onclick: () => { location.hash = `db/${db.name}`; } }),
       el('button', 'Delete', { onclick: guard(async () => { if (confirm(`Destroy database ${db.name} and its data?`)) { await api(`/api/postgres/${db.name}`, { method: 'DELETE' }); loadDbs(); } }) }));
-    li.append(left, right); ul.append(li);
+    card.append(foot);
+    grid.append(card);
   }
 });
 $('dbForm').onsubmit = guard(async (e) => { e.preventDefault(); await post('/api/postgres', { name: $('dbName').value }); e.target.reset(); loadDbs(); });

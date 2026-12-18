@@ -97,3 +97,15 @@ textarea.bulk{width:100%;box-sizing:border-box;font-family:ui-monospace,monospac
 .bar.warn span{background:var(--warn)}
 .bar.danger span{background:var(--danger)}
 .app-left{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;min-width:0}
+/* Databases */
+.db-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:1rem;margin-top:.5rem}
+.db-card{display:flex;flex-direction:column;gap:.6rem;padding:1rem;border:1px solid var(--border);border-radius:10px;background:var(--card)}
+.db-top{display:flex;justify-content:space-between;align-items:center;gap:.5rem}
+.db-name{font-size:1.1rem;word-break:break-all}
+.db-card .row select{min-width:0;flex:1 1 8rem}
+.db-card .toolbar{margin-top:auto}
+.chip-x{border:0;background:none;padding:0 0 0 .4rem;margin:0;color:var(--muted);cursor:pointer;font-size:1rem;line-height:1;min-width:0}
+.chip-x:hover{color:var(--danger)}
+.dsn{flex:1;min-width:0;overflow-wrap:anywhere;padding:.4rem .6rem;border-radius:8px;background:var(--code);border:1px solid var(--border)}
+.danger-zone{border-color:var(--danger)}
+.empty{color:var(--muted);padding:.8rem .2rem}
