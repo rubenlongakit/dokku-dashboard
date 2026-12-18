@@ -337,8 +337,10 @@ const loadDbs = guard(async () => {
     const right = el('span', '', { className: 'actions' });
     const sel = el('select', '');
     for (const a of apps) sel.append(el('option', a, { value: a }));
-    right.append(sel,
-      el('button', 'Link', { onclick: guard(async () => { await post(`/api/postgres/${db.name}/link`, { app: sel.value }); loadDbs(); }) }),
+    const ssl = el('select', '', { title: 'sslmode written to DATABASE_URL' });
+    for (const [v, l] of [['require', 'sslmode=require (Python, Rails, Go...)'], ['no-verify', 'sslmode=no-verify (Node.js)'], ['disable', 'sslmode=disable'], ['none', 'leave URL unchanged']]) ssl.append(el('option', l, { value: v }));
+    right.append(sel, ssl,
+      el('button', 'Link', { onclick: guard(async () => { await post(`/api/postgres/${db.name}/link`, { app: sel.value, sslmode: ssl.value }); loadDbs(); }) }),
       el('button', 'Unlink', { onclick: guard(async () => { await post(`/api/postgres/${db.name}/unlink`, { app: sel.value }); loadDbs(); }) }),
       el('button', 'Manage', { onclick: () => { location.hash = `db/${db.name}`; } }),
       el('button', 'Delete', { onclick: guard(async () => { if (confirm(`Destroy database ${db.name} and its data?`)) { await api(`/api/postgres/${db.name}`, { method: 'DELETE' }); loadDbs(); } }) }));

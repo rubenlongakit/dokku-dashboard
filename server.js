@@ -381,17 +381,25 @@ app.post('/api/postgres/:svc/import', validSvc, express.raw({ type: '*/*', limit
   res.json({ ok: true });
 }));
 
-// Dokku's Postgres uses a self-signed certificate, so clients that verify TLS fail unless the URL says sslmode=no-verify
-async function linkPostgres(svc, appName) {
+// Dokku's Postgres uses a self-signed certificate. "no-verify" is only understood by node-postgres; libpq clients
+// (Python/psycopg2, Rails, Go, ...) reject it and need "require". "none" leaves DATABASE_URL untouched.
+const SSLMODES = ['require', 'no-verify', 'disable', 'none'];
+const DEFAULT_SSLMODE = SSLMODES.includes(process.env.DATABASE_SSLMODE) ? process.env.DATABASE_SSLMODE : 'require';
+async function linkPostgres(svc, appName, sslmode = DEFAULT_SSLMODE) {
   await dokku(['postgres:link', svc, appName]);
   const url = (await dokku(['config:get', appName, 'DATABASE_URL'])).trim();
-  if (url && !/[?&]sslmode=/.test(url)) await dokku(['config:set', appName, `DATABASE_URL=${url}${url.includes('?') ? '&' : '?'}sslmode=no-verify`]);
+  if (url && sslmode !== 'none') {
+    const clean = url.replace(/([?&])sslmode=[^&]*(&|$)/, (m, p, tail) => (tail ? p : '')).replace(/[?&]$/, '');
+    await dokku(['config:set', appName, `DATABASE_URL=${clean}${clean.includes('?') ? '&' : '?'}sslmode=${sslmode}`]);
+  }
 }
 
 app.post('/api/postgres/:svc/link', validSvc, wrap(async (req, res) => {
   const appName = String(req.body.app || '');
   if (!APP_RE.test(appName)) return res.status(400).json({ error: 'Invalid app name' });
-  await linkPostgres(req.params.svc, appName);
+  const sslmode = req.body.sslmode === undefined ? DEFAULT_SSLMODE : req.body.sslmode;
+  if (!SSLMODES.includes(sslmode)) return res.status(400).json({ error: 'Invalid sslmode' });
+  await linkPostgres(req.params.svc, appName, sslmode);
   res.json({ ok: true });
 }));
 
