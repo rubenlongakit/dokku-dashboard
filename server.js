@@ -183,10 +183,21 @@ const parseReport = (out) => {
   return obj;
 };
 
+// dokku lists repeated URLs, and both http:// and https:// for the same host; keep one per host, preferring https
+function uniqueUrls(list) {
+  const byHost = new Map();
+  for (const u of list) {
+    const key = u.replace(/^https?:\/\//, '').replace(/\/$/, '');
+    const prev = byHost.get(key);
+    if (!prev || (/^https:/.test(u) && !/^https:/.test(prev))) byHost.set(key, u);
+  }
+  return [...byHost.values()];
+}
+
 app.get('/api/apps/:name/info', validApp, wrap(async (req, res) => {
   const n = req.params.name;
   const [ps, urls] = await Promise.all([dokku(['ps:report', n]), dokku(['urls', n]).catch(() => '')]);
-  res.json({ report: parseReport(ps), urls: lines(urls) });
+  res.json({ report: parseReport(ps), urls: uniqueUrls(lines(urls)) });
 }));
 
 app.post('/api/apps/:name/:action(restart|stop|start|rebuild)', validApp, wrap(async (req, res) => {
