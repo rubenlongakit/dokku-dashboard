@@ -2,6 +2,7 @@ const express = require('express');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const { execFile, spawn } = require('child_process');
 
 const {
@@ -267,6 +268,27 @@ app.delete('/api/apps/:name/config/:key', validApp, wrap(async (req, res) => {
   if (!ENV_RE.test(req.params.key)) return res.status(400).json({ error: 'Invalid variable name' });
   await dokku(['config:unset', req.params.name, req.params.key]);
   res.status(204).end();
+}));
+
+// --- Server status (host running the dashboard) ---
+const cpuTimes = () => os.cpus().reduce((t, c) => { for (const k in c.times) t.total += c.times[k]; t.idle += c.times.idle; return t; }, { idle: 0, total: 0 });
+let lastCpu = cpuTimes();
+function cpuPercent() {
+  const now = cpuTimes(), dt = now.total - lastCpu.total, di = now.idle - lastCpu.idle;
+  lastCpu = now;
+  return dt > 0 ? Math.round((1 - di / dt) * 1000) / 10 : 0;
+}
+const run = (cmd, args) => new Promise((resolve) => execFile(cmd, args, { timeout: 10000 }, (e, out) => resolve(e ? '' : out)));
+
+app.get('/api/server/status', wrap(async (req, res) => {
+  const [dfOut, version] = await Promise.all([run('df', ['-kP', '/']), dokku(['version']).catch(() => '')]);
+  const d = dfOut.trim().split('\n')[1]?.split(/\s+/);
+  const disk = d ? { total: Number(d[1]) * 1024, used: Number(d[2]) * 1024 } : null;
+  const total = os.totalmem(), free = os.freemem();
+  res.json({
+    hostname: os.hostname(), uptime: os.uptime(), cores: os.cpus().length, load: os.loadavg(),
+    cpu: cpuPercent(), memory: { total, used: total - free }, disk, dokku: version.trim().replace(/^dokku version\s*/i, ''),
+  });
 }));
 
 // --- PostgreSQL (dokku-postgres plugin) ---
