@@ -89,3 +89,4 @@ pre.log{max-height:22rem;overflow:auto;white-space:pre-wrap;word-break:break-wor
 .tile .badge{align-self:flex-start;margin-top:.2rem}
 .section input{min-width:0}
 @media(max-width:600px){.app-title h3{font-size:1.3rem}.section{padding:.2rem .8rem .8rem}}
+textarea.bulk{width:100%;box-sizing:border-box;font-family:ui-monospace,monospace;font-size:.85rem;padding:.6rem;border:1px solid var(--border);border-radius:8px;background:var(--card);color:var(--text);margin-bottom:.5rem}

@@ -100,7 +100,7 @@ app.use((req, res, next) => {
   }
   res.set('WWW-Authenticate', 'Basic realm="dokku-dashboard"').status(401).send('Authentication required');
 });
-app.use(express.json({ limit: '16kb' }));
+app.use(express.json({ limit: '256kb' }));
 app.use(express.static('public'));
 
 const wrap = (fn) => (req, res) => fn(req, res).catch((e) => res.status(500).json({ error: e.message }));
@@ -249,6 +249,18 @@ app.put('/api/apps/:name/config', validApp, wrap(async (req, res) => {
   if (!ENV_RE.test(String(key))) return res.status(400).json({ error: 'Invalid variable name' });
   await dokku(['config:set', req.params.name, `${key}=${String(value ?? '')}`]);
   res.json({ ok: true });
+}));
+
+app.post('/api/apps/:name/config/bulk', validApp, wrap(async (req, res) => {
+  const vars = req.body.vars;
+  if (!vars || typeof vars !== 'object' || Array.isArray(vars)) return res.status(400).json({ error: 'Expected an object of variables' });
+  const entries = Object.entries(vars);
+  if (!entries.length) return res.status(400).json({ error: 'No variables provided' });
+  const bad = entries.find(([k]) => !ENV_RE.test(k));
+  if (bad) return res.status(400).json({ error: `Invalid variable name: ${bad[0]}` });
+  const pairs = entries.map(([k, v]) => `${k}=${typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? '')}`);
+  await dokku(['config:set', req.params.name, ...pairs]);
+  res.json({ ok: true, count: pairs.length });
 }));
 
 app.delete('/api/apps/:name/config/:key', validApp, wrap(async (req, res) => {
