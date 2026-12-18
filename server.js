@@ -8,6 +8,7 @@ const {
   SSH_KEY_PATH,
   DASHBOARD_USER = 'admin',
   DASHBOARD_PASSWORD,
+  GITHUB_TOKEN,
   PORT = 3000,
 } = process.env;
 
@@ -33,10 +34,10 @@ function sshArgsFor(args) {
   return sshArgs;
 }
 
-function dokku(args, input) {
+function dokku(args, input, { timeout = 60000, combine = false } = {}) {
   return new Promise((resolve, reject) => {
-    const p = execFile('ssh', sshArgsFor(args), { timeout: 60000 }, (err, stdout, stderr) =>
-      err ? reject(new Error((stderr || err.message).trim())) : resolve(stdout)
+    const p = execFile('ssh', sshArgsFor(args), { timeout, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) =>
+      err ? reject(new Error((stderr || err.message).trim())) : resolve(combine ? stdout + stderr : stdout)
     );
     p.stdin.on('error', () => {}); // ssh may exit before reading stdin; its exit status reports the failure
     p.stdin.end(input || '');
@@ -298,6 +299,50 @@ app.delete('/api/keys/:name', wrap(async (req, res) => {
   if (!KEY_NAME_RE.test(req.params.name)) return res.status(400).json({ error: 'Invalid key name' });
   await dokku(['ssh-keys:remove', req.params.name]);
   res.status(204).end();
+}));
+
+// --- GitHub repositories -> Dokku apps ---
+const GH_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const BRANCH_RE = /^[A-Za-z0-9_][A-Za-z0-9._\/-]{0,99}$/;
+
+async function gh(path) {
+  const r = await fetch(`${process.env.GITHUB_API || "https://api.github.com"}${path}`, {
+    headers: { Authorization: `Bearer ${GITHUB_TOKEN}`, Accept: 'application/vnd.github+json', 'User-Agent': 'dokku-dashboard' },
+  });
+  if (!r.ok) throw new Error(`GitHub API error ${r.status}`);
+  return r.json();
+}
+
+app.get('/api/github/repos', wrap(async (req, res) => {
+  if (!GITHUB_TOKEN) return res.json({ configured: false, repos: [] });
+  const repos = [];
+  for (let page = 1; page <= 5; page++) {
+    const batch = await gh(`/user/repos?per_page=100&sort=pushed&page=${page}`);
+    repos.push(...batch.map((r) => ({ full_name: r.full_name, private: r.private, default_branch: r.default_branch, description: r.description || '' })));
+    if (batch.length < 100) break;
+  }
+  res.json({ configured: true, repos });
+}));
+
+app.post('/api/apps/from-github', wrap(async (req, res) => {
+  if (!GITHUB_TOKEN) return res.status(400).json({ error: 'GITHUB_TOKEN is not configured on the server' });
+  const name = String(req.body.name || '');
+  const repo = String(req.body.repo || '');
+  const branch = String(req.body.branch || '');
+  if (!APP_RE.test(name)) return res.status(400).json({ error: 'Invalid app name (lowercase letters, digits, dashes)' });
+  if (!GH_REPO_RE.test(repo)) return res.status(400).json({ error: 'Invalid repository' });
+  if (!BRANCH_RE.test(branch)) return res.status(400).json({ error: 'Invalid branch name' });
+
+  // Confirms the token can see the repo and tells us whether it needs credentials
+  const info = await gh(`/repos/${repo}`);
+  await dokku(['apps:create', name]);
+  try {
+    if (info.private) await dokku(['git:auth', 'github.com', info.owner.login, GITHUB_TOKEN]);
+    const output = await dokku(['git:sync', '--build', name, `https://github.com/${info.full_name}.git`, branch], '', { timeout: 20 * 60 * 1000, combine: true });
+    res.status(201).json({ name, output: output.split('\n').slice(-40).join('\n') });
+  } catch (e) {
+    res.status(500).json({ error: `App "${name}" was created but the deploy failed: ${e.message.slice(-600)}` });
+  }
 }));
 
 // --- Self-update (git pull) ---
