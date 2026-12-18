@@ -159,7 +159,7 @@ async function readStream(r, log) {
   return m ? JSON.parse(m[1]) : { ok: false, error: 'Connection lost before the migration finished' };
 }
 
-function parseEnvText(text) {
+function parseEnvText(text, lenient = false) {
   text = text.trim();
   if (!text) throw new Error('Paste JSON or KEY=value lines first');
   if (text.startsWith('{')) {
@@ -172,12 +172,30 @@ function parseEnvText(text) {
     const line = raw.trim().replace(/^export\s+/, '');
     if (!line || line.startsWith('#')) continue;
     const i = line.indexOf('=');
-    if (i < 1) throw new Error(`Cannot parse line: ${raw}`);
+    if (i < 1) { if (lenient) continue; throw new Error(`Cannot parse line: ${raw}`); }
     let v = line.slice(i + 1).trim();
     if (/^(".*"|'.*')$/.test(v)) v = v.slice(1, -1);
     vars[line.slice(0, i).trim()] = v;
   }
   return vars;
+}
+
+const SECRET_KEY_RE = /(SECRET|TOKEN|PASSWORD|PASSWD|SALT|PRIVATE|API_?KEY|ENCRYPTION|SIGNING|AUTH_KEY|^KEY$|_KEY$)/i;
+const PLACEHOLDER_RE = /^(|changeme|change[-_ ]me|your[-_a-z0-9 ]*|xxx+|\*+|secret|password|todo|replace[-_a-z0-9 ]*|<.*>)$/i;
+const randomHex = (bytes = 32) => [...crypto.getRandomValues(new Uint8Array(bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
+// Turns an example env file into KEY=value lines, generating secrets and production defaults
+function envFromExample(text, { hasDb }) {
+  const vars = parseEnvText(text, true);
+  const lines = [];
+  for (const [k, v] of Object.entries(vars)) {
+    if (hasDb && k === 'DATABASE_URL') continue;
+    if (k === 'PORT') continue;
+    let val = v;
+    if (SECRET_KEY_RE.test(k) && PLACEHOLDER_RE.test(v.trim())) val = randomHex();
+    else if (/(^|_)(ENV|ENVIRONMENT)$/.test(k) && /^dev/i.test(v)) val = 'production';
+    lines.push(`${k}=${val}`);
+  }
+  return lines.join('\n');
 }
 
 let appTab = 'overview', currentApp = '';
@@ -558,8 +576,22 @@ async function showNewApp() {
   const autoLabel = el('label', '', { className: 'hint' });
   autoLabel.append(auto, ' Auto deploy on every push to this branch');
   const domain = el('input', '', { placeholder: 'domain (optional), e.g. app.example.com' });
+  const envBox = el('textarea', '', { rows: 6, className: 'bulk', spellcheck: false, placeholder: 'KEY=value lines (optional). Filled from .env.example when the repo has one.' });
+  const envHint = el('p', 'Environment variables, set before the first build.', { className: 'hint' });
+  let envSeq = 0;
+  const loadEnv = async () => {
+    if (!sel.value) return;
+    const seq = ++envSeq;
+    try {
+      const ex = await api(`/api/github/env-example?repo=${encodeURIComponent(sel.value)}&branch=${encodeURIComponent(branch.value)}`);
+      if (seq !== envSeq) return;
+      envBox.value = ex.file ? envFromExample(ex.text, { hasDb: !!dbSel.value }) : '';
+      envHint.textContent = ex.file ? `Environment variables, read from ${ex.file}. Secrets (JWT_SECRET, etc.) were generated randomly; review and edit before creating.` : 'Environment variables, set before the first build. No example env file found in this repo.';
+    } catch { /* optional prefill */ }
+  };
+  sel.addEventListener('change', () => setTimeout(loadEnv, 0));
   const submitRow = el('div', '', {});
-  form.append(filter, sel, name, branch, domain, dbLabel, autoLabel, submitRow, status);
+  form.append(filter, sel, name, branch, domain, dbLabel, envHint, envBox, autoLabel, submitRow, status);
   submitRow.append(submit);
   form.onsubmit = guard(async (e) => {
     e.preventDefault();
@@ -572,7 +604,7 @@ async function showNewApp() {
     try {
       const r = await fetch('/api/apps/from-github', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ repo: sel.value, name: name.value, branch: branch.value, autoDeploy: auto.checked, database: dbSel.value, domain: domain.value }),
+        body: JSON.stringify({ repo: sel.value, name: name.value, branch: branch.value, autoDeploy: auto.checked, database: dbSel.value, domain: domain.value, env: envBox.value.trim() ? parseEnvText(envBox.value, true) : {} }),
       });
       if (!r.ok) throw new Error((await r.json()).error || r.statusText);
       const reader = r.body.getReader(), dec = new TextDecoder();

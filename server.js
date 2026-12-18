@@ -583,6 +583,21 @@ app.get('/api/github/repos', wrap(async (req, res) => {
   res.json({ configured: true, repos });
 }));
 
+const ENV_EXAMPLE_FILES = ['.env.example', '.env.sample', '.env.template', 'example.env', '.env.dist'];
+// Looks for an example env file in the repo so the create form can prefill the variables
+app.get('/api/github/env-example', wrap(async (req, res) => {
+  const repo = String(req.query.repo || ''), branch = String(req.query.branch || '');
+  if (!GITHUB_TOKEN) return res.json({ file: null, text: '' });
+  if (!GH_REPO_RE.test(repo) || (branch && !BRANCH_RE.test(branch))) return res.status(400).json({ error: 'Invalid repository or branch' });
+  for (const file of ENV_EXAMPLE_FILES) {
+    const r = await fetch(`${process.env.GITHUB_API || 'https://api.github.com'}/repos/${repo}/contents/${file}${branch ? `?ref=${encodeURIComponent(branch)}` : ''}`, {
+      headers: { Authorization: `Bearer ${GITHUB_TOKEN}`, Accept: 'application/vnd.github.raw+json', 'User-Agent': 'dokku-dashboard' },
+    });
+    if (r.ok) return res.json({ file, text: (await r.text()).slice(0, 50000) });
+  }
+  res.json({ file: null, text: '' });
+}));
+
 app.post('/api/apps/from-github', wrap(async (req, res) => {
   if (!GITHUB_TOKEN) return res.status(400).json({ error: 'GITHUB_TOKEN is not configured on the server' });
   const name = String(req.body.name || '');
@@ -598,6 +613,10 @@ app.post('/api/apps/from-github', wrap(async (req, res) => {
   if (domain && !DOMAIN_RE.test(domain)) return res.status(400).json({ error: 'Invalid domain' });
   if (dbChoice && !SVC_RE.test(dbName)) return res.status(400).json({ error: 'Invalid database name' });
 
+  const env = req.body.env && typeof req.body.env === 'object' && !Array.isArray(req.body.env) ? req.body.env : {};
+  const envPairs = Object.entries(env).map(([k, v]) => `${k}=${String(v ?? '')}`);
+  if (Object.keys(env).some((k) => !ENV_RE.test(k))) return res.status(400).json({ error: 'Invalid environment variable name' });
+
   // Confirms the token can see the repo and tells us whether it needs credentials
   const info = await gh(`/repos/${repo}`);
 
@@ -612,6 +631,7 @@ app.post('/api/apps/from-github', wrap(async (req, res) => {
     await dokku(['apps:create', name]);
     created = true;
     saveSource(name, { repo: info.full_name, branch, private: !!info.private });
+    if (envPairs.length) { step(`Setting ${envPairs.length} environment variable(s)`); await dokku(['config:set', '--no-restart', name, ...envPairs]); }
     if (domain) { step(`Setting domain ${domain}`); await dokku(['domains:set', name, domain]); }
     if (dbChoice) {
       const existing = lines(await dokku(['postgres:list']).catch(() => '')).includes(dbName);
