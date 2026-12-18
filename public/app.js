@@ -67,6 +67,17 @@ setInterval(() => {
 }, 5000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - lastLive > 5000) refreshStatus(); });
 
+// Opens the app's first URL in a new tab. The tab is opened synchronously so popup blockers allow it.
+const openApp = (name) => async () => {
+  const w = window.open('', '_blank');
+  if (w) w.opener = null;
+  try {
+    const url = (await api(`/api/apps/${name}/info`)).urls.find((u) => /^https?:\/\//.test(u));
+    if (!url) throw new Error(`${name} has no URL yet (deploy it first)`);
+    if (w) w.location.href = url; else window.open(url, '_blank', 'noopener');
+  } catch (e) { if (w) w.close(); throw e; }
+};
+
 const loadApps = guard(async () => {
   const ul = $('apps'); ul.replaceChildren(loadingNode('li'));
   const names = await api('/api/apps');
@@ -77,7 +88,8 @@ const loadApps = guard(async () => {
     li.append(el('span', name, { className: 'name' }), statusBadge(name, 'undeployed'));
     li.lastChild.textContent = '...';
     const box = el('span', '', { className: 'actions' });
-    box.append(el('button', 'Manage', { onclick: () => { location.hash = `app/${name}`; } }),
+    box.append(el('button', 'Open', { title: 'Open the app in a new tab', onclick: guard(openApp(name)) }),
+      el('button', 'Manage', { onclick: () => { location.hash = `app/${name}`; } }),
       el('button', 'Delete', { onclick: guard(async () => { if (confirm(`Destroy ${name}?`)) { await api(`/api/apps/${name}`, { method: 'DELETE' }); loadApps(); loadDbs(); } }) }));
     li.append(box); ul.append(li);
   }
@@ -99,7 +111,14 @@ async function showApp(name) {
   const live = el('span', '', { className: 'hint live' });
   status.append(' ', live);
   box.append(status);
-  if (info.urls.length) box.append(el('p', `URLs: ${info.urls.join(', ')}`));
+  if (info.urls.length) {
+    const up = el('p', 'URLs: ');
+    info.urls.forEach((u, i) => {
+      if (i) up.append(', ');
+      up.append(/^https?:\/\//.test(u) ? el('a', u, { href: u, target: '_blank', rel: 'noopener noreferrer' }) : u);
+    });
+    box.append(up);
+  }
   const ctl = el('div', '', { className: 'row' });
   box.append(ctl);
   for (const a of ['restart', 'start', 'stop', 'rebuild']) {
