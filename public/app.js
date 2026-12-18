@@ -36,8 +36,9 @@ const loadApps = guard(async () => {
 const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
 
 async function showApp(name) {
-  const [info, config, { steps }] = await Promise.all([
-    api(`/api/apps/${name}/info`), api(`/api/apps/${name}/config`), api(`/api/apps/${name}/instructions`)]);
+  const [info, config, { steps }, domains, le] = await Promise.all([
+    api(`/api/apps/${name}/info`), api(`/api/apps/${name}/config`), api(`/api/apps/${name}/instructions`),
+    api(`/api/apps/${name}/domains`), api(`/api/apps/${name}/letsencrypt`).catch((e) => ({ unavailable: e.message }))]);
   const box = $('detail'); box.replaceChildren(el('h3', `App: ${name}`));
   const refresh = () => guard(() => showApp(name))();
 
@@ -51,6 +52,37 @@ async function showApp(name) {
   box.append(ctl);
   for (const a of ['restart', 'start', 'stop', 'rebuild']) {
     ctl.append(el('button', a, { onclick: guard(async () => { await post(`/api/apps/${name}/${a}`); refresh(); }) }));
+  }
+
+  box.append(el('h4', 'Domains'));
+  const dtable = el('table', '');
+  for (const d of domains) {
+    const tr = el('tr', ''), ac = el('td', '');
+    ac.append(el('button', 'Remove', { onclick: guard(async () => { await api(`/api/apps/${name}/domains/${d}`, { method: 'DELETE' }); refresh(); }) }));
+    tr.append(el('td', d), ac); dtable.append(tr);
+  }
+  box.append(dtable);
+  const dform = el('form', '', { className: 'row' }), di = el('input', '', { placeholder: 'app.example.com', required: true });
+  dform.append(di, el('button', 'Add domain'));
+  dform.onsubmit = guard(async (e) => { e.preventDefault(); await post(`/api/apps/${name}/domains`, { domain: di.value }); refresh(); });
+  box.append(dform, el('p', 'Point the domain\'s DNS A record at this server before enabling HTTPS.', { className: 'hint' }));
+
+  box.append(el('h4', 'HTTPS (Let\'s Encrypt)'));
+  if (le.unavailable) {
+    box.append(el('p', `Let's Encrypt is not available: ${le.unavailable}`, { className: 'hint' }),
+      el('pre', 'sudo dokku plugin:install https://github.com/dokku/dokku-letsencrypt.git'));
+  } else {
+    const hs = el('p', '');
+    hs.append('Certificate: ', el('span', le.enabled ? 'active' : 'not enabled', { className: `badge ${le.enabled ? 'ok' : 'warn'}` }),
+      le.enabled && le.expires ? ` expires ${le.expires}${le.remaining ? ` (${le.remaining})` : ''}` : '');
+    const hrow = el('div', '', { className: 'row' });
+    hrow.append(el('button', le.enabled ? 'Renew certificate' : 'Enable HTTPS', { className: 'primary', onclick: guard(async () => { await post(`/api/apps/${name}/letsencrypt/enable`); refresh(); }) }));
+    if (le.enabled) hrow.append(el('button', 'Disable HTTPS', { onclick: guard(async () => { if (confirm(`Disable HTTPS for ${name}?`)) { await post(`/api/apps/${name}/letsencrypt/disable`); refresh(); } }) }));
+    box.append(hs, hrow);
+    const eform = el('form', '', { className: 'row' }), ei = el('input', '', { type: 'email', placeholder: 'account email (global)', required: true });
+    eform.append(ei, el('button', 'Set email'), el('button', 'Enable auto-renew', { type: 'button', onclick: guard(async () => { await post('/api/letsencrypt/auto-renew'); alert('Auto-renew cron job enabled'); }) }));
+    eform.onsubmit = guard(async (e) => { e.preventDefault(); await api('/api/letsencrypt/email', { method: 'PUT', body: JSON.stringify({ email: ei.value }) }); alert('Email saved'); });
+    box.append(eform, el('p', 'Set the email once before the first certificate. Ports 80 and 443 must be reachable from the internet.', { className: 'hint' }));
   }
 
   box.append(el('h4', 'Environment variables'));

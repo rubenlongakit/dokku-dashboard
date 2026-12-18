@@ -19,6 +19,8 @@ if (!DASHBOARD_PASSWORD || !DOKKU_SSH_TARGET) {
 const APP_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const SVC_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const ENV_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const DOMAIN_RE = /^(?=.{1,253}$)(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const KEY_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const PUBKEY_RE = /^(ssh-(rsa|ed25519)|ecdsa-sha2-nistp\d+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/=]+( [^\r\n]*)?$/;
 
@@ -115,6 +117,48 @@ app.get('/api/apps/:name/info', validApp, wrap(async (req, res) => {
 
 app.post('/api/apps/:name/:action(restart|stop|start|rebuild)', validApp, wrap(async (req, res) => {
   await dokku([`ps:${req.params.action}`, req.params.name]);
+  res.json({ ok: true });
+}));
+
+// --- Domains and Let's Encrypt (letsencrypt plugin) ---
+app.get('/api/apps/:name/domains', validApp, wrap(async (req, res) => {
+  const out = await dokku(['domains:report', req.params.name, '--domains-app-vhosts']);
+  res.json(out.split(/\s+/).filter(Boolean));
+}));
+
+app.post('/api/apps/:name/domains', validApp, wrap(async (req, res) => {
+  const domain = String(req.body.domain || '').trim().toLowerCase();
+  if (!DOMAIN_RE.test(domain)) return res.status(400).json({ error: 'Invalid domain name' });
+  await dokku(['domains:add', req.params.name, domain]);
+  res.status(201).json({ domain });
+}));
+
+app.delete('/api/apps/:name/domains/:domain', validApp, wrap(async (req, res) => {
+  if (!DOMAIN_RE.test(req.params.domain)) return res.status(400).json({ error: 'Invalid domain name' });
+  await dokku(['domains:remove', req.params.name, req.params.domain]);
+  res.status(204).end();
+}));
+
+app.get('/api/apps/:name/letsencrypt', validApp, wrap(async (req, res) => {
+  const out = await dokku(['letsencrypt:list']);
+  const row = lines(out).map((l) => l.split(/\s{2,}/)).find((c) => c[0] === req.params.name);
+  res.json(row ? { enabled: true, expires: row[1] || '', remaining: row[2] || '', autoRenew: row[3] || '' } : { enabled: false });
+}));
+
+app.post('/api/apps/:name/letsencrypt/:action(enable|disable)', validApp, wrap(async (req, res) => {
+  await dokku([`letsencrypt:${req.params.action}`, req.params.name]);
+  res.json({ ok: true });
+}));
+
+app.put('/api/letsencrypt/email', wrap(async (req, res) => {
+  const email = String(req.body.email || '').trim();
+  if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'Invalid email address' });
+  await dokku(['letsencrypt:set', '--global', 'email', email]);
+  res.json({ ok: true });
+}));
+
+app.post('/api/letsencrypt/auto-renew', wrap(async (req, res) => {
+  await dokku(['letsencrypt:cron-job', '--add']);
   res.json({ ok: true });
 }));
 
