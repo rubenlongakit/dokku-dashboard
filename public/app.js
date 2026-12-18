@@ -115,6 +115,27 @@ async function readStream(r, log) {
   return m ? JSON.parse(m[1]) : { ok: false, error: 'Connection lost before the migration finished' };
 }
 
+function parseEnvText(text) {
+  text = text.trim();
+  if (!text) throw new Error('Paste JSON or KEY=value lines first');
+  if (text.startsWith('{')) {
+    let obj;
+    try { obj = JSON.parse(text); } catch (e) { throw new Error(`Invalid JSON: ${e.message}`); }
+    return obj;
+  }
+  const vars = {};
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim().replace(/^export\s+/, '');
+    if (!line || line.startsWith('#')) continue;
+    const i = line.indexOf('=');
+    if (i < 1) throw new Error(`Cannot parse line: ${raw}`);
+    let v = line.slice(i + 1).trim();
+    if (/^(".*"|'.*')$/.test(v)) v = v.slice(1, -1);
+    vars[line.slice(0, i).trim()] = v;
+  }
+  return vars;
+}
+
 let appTab = 'overview', currentApp = '';
 async function showApp(name) {
   if (name !== currentApp) { currentApp = name; appTab = 'overview'; }
@@ -248,6 +269,18 @@ async function showApp(name) {
   form.append(ki, vi, el('button', 'Set variable'));
   form.onsubmit = guard(async (e) => { e.preventDefault(); await api(`/api/apps/${name}/config`, { method: 'PUT', body: JSON.stringify({ key: ki.value, value: vi.value }) }); refresh(); });
   box.append(form);
+  box.append(el('h4', 'Bulk import'));
+  const bulk = el('textarea', '', { rows: 6, placeholder: '{"KEY": "value", "OTHER": "value"}\n\nor KEY=value lines (.env format)', spellcheck: false, className: 'bulk' });
+  const bform = el('form', '');
+  bform.append(bulk, el('div', '', { className: 'row' }), el('p', 'Existing variables with the same name are overwritten. The app restarts once.', { className: 'hint' }));
+  bform.children[1].append(el('button', 'Import variables', { className: 'primary' }));
+  bform.onsubmit = guard(async (e) => {
+    e.preventDefault();
+    const vars = parseEnvText(bulk.value);
+    await api(`/api/apps/${name}/config/bulk`, { method: 'POST', body: JSON.stringify({ vars }) });
+    refresh();
+  });
+  box.append(bform);
 
   box = card('logs', 'Logs');
   const logs = el('pre', '');
