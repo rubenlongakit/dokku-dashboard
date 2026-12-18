@@ -300,4 +300,45 @@ app.delete('/api/keys/:name', wrap(async (req, res) => {
   res.status(204).end();
 }));
 
+// --- Self-update (git pull) ---
+const git = (args) => new Promise((resolve, reject) => {
+  // safe.directory lets the service user pull even if the checkout is owned by someone else
+  execFile('git', ['-c', `safe.directory=${__dirname}`, ...args], { cwd: __dirname, timeout: 60000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } },
+    (err, stdout, stderr) => (err ? reject(new Error((stderr || err.message).trim())) : resolve(stdout.trim())));
+});
+let updating = false;
+
+app.get('/api/update/status', wrap(async (req, res) => {
+  const [current, branch] = await Promise.all([git(['log', '-1', '--format=%h %s (%cr)']), git(['rev-parse', '--abbrev-ref', 'HEAD'])]);
+  await git(['fetch', '--quiet']);
+  const upstream = await git(['rev-parse', '--abbrev-ref', '@{u}']).catch(() => null);
+  if (!upstream) return res.json({ current, branch, behind: 0, incoming: [], error: 'No upstream branch configured' });
+  const incoming = (await git(['log', '--format=%h %s', `HEAD..${upstream}`])).split('\n').filter(Boolean);
+  res.json({ current, branch, behind: incoming.length, incoming: incoming.slice(0, 20) });
+}));
+
+app.post('/api/update/pull', wrap(async (req, res) => {
+  if (updating) return res.status(409).json({ error: 'An update is already running' });
+  updating = true;
+  try {
+    const before = await git(['rev-parse', 'HEAD']);
+    const output = await git(['pull', '--ff-only']);
+    const changed = (await git(['diff', '--name-only', before, 'HEAD'])).split('\n');
+    let npmOutput = '';
+    if (changed.some((f) => f === 'package.json' || f === 'package-lock.json')) {
+      npmOutput = await new Promise((resolve, reject) =>
+        execFile('npm', ['install', '--omit=dev'], { cwd: __dirname, timeout: 300000 }, (err, so, se) => (err ? reject(new Error(se || err.message)) : resolve(so))));
+    }
+    res.json({ output, npmOutput, updated: before !== (await git(['rev-parse', 'HEAD'])), serverChanged: changed.some((f) => f && !f.startsWith('public/') && f !== 'README.md') });
+  } finally {
+    updating = false;
+  }
+}));
+
+// Exits so the service manager (systemd Restart=always) starts the new code
+app.post('/api/update/restart', (req, res) => {
+  res.json({ ok: true });
+  res.on('finish', () => setTimeout(() => process.exit(0), 200));
+});
+
 app.listen(PORT, () => console.log(`dokku-dashboard listening on ${PORT}`));

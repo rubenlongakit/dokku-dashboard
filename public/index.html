@@ -12,6 +12,7 @@
   <button class="tab" role="tab" data-tab="apps">Apps</button>
   <button class="tab" role="tab" data-tab="databases">Databases</button>
   <button class="tab" role="tab" data-tab="keys">SSH keys</button>
+  <button class="tab" role="tab" data-tab="updates">Updates</button>
 </div>
 <p id="err" class="alert" hidden></p>
 
@@ -29,6 +30,11 @@
   </div>
   <ul id="dbs" class="list"></ul>
   <div id="dbDetail" class="detail"></div>
+</section>
+
+<section class="card panel" id="updates-section" data-panel="updates">
+  <div class="card-head"><h2>Updates</h2><button id="checkUpdates">Check for updates</button></div>
+  <div id="updateInfo"></div>
 </section>
 
 <section class="card panel" id="keys-section" data-panel="keys">

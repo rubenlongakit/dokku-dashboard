@@ -18,4 +18,5 @@ The server SSHes to your Dokku host (`DOKKU_SSH_TARGET`) with `SSH_KEY_PATH`. Us
 - Per-app deploy instructions (git remote, push, GitHub Actions snippet)
 - Per-app domains (add / remove)
 - Let's Encrypt HTTPS: enable / renew / disable, global account email, auto-renew (requires the [dokku-letsencrypt](https://github.com/dokku/dokku-letsencrypt) plugin: `sudo dokku plugin:install https://github.com/dokku/dokku-letsencrypt.git`)
+- Updates tab: check for new commits, pull latest (`git pull --ff-only`, runs `npm install` if dependencies changed) and restart. The git checkout must be able to pull non-interactively (e.g. a deploy key via `git config core.sshCommand`), and the restart relies on the systemd unit's `Restart=always`.
 - List / add / remove SSH keys
