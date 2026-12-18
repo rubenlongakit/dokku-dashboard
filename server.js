@@ -493,6 +493,24 @@ async function linkPostgres(svc, appName, sslmode = DEFAULT_SSLMODE) {
   }
 }
 
+// Apps that read separate DB_HOST/DB_USER/... variables instead of DATABASE_URL: fill the ones the app declared from the linked DSN
+const DB_PART_KEYS = {
+  host: ['DB_HOST', 'DATABASE_HOST', 'POSTGRES_HOST', 'PGHOST'],
+  port: ['DB_PORT', 'DATABASE_PORT', 'POSTGRES_PORT', 'PGPORT'],
+  user: ['DB_USER', 'DB_USERNAME', 'DATABASE_USER', 'POSTGRES_USER', 'PGUSER'],
+  password: ['DB_PASSWORD', 'DB_PASS', 'DATABASE_PASSWORD', 'POSTGRES_PASSWORD', 'PGPASSWORD'],
+  database: ['DB_NAME', 'DB_DATABASE', 'DATABASE_NAME', 'POSTGRES_DB', 'PGDATABASE'],
+};
+async function dbPartsConfig(appName, declared) {
+  const url = (await dokku(['config:get', appName, 'DATABASE_URL'])).trim();
+  let u;
+  try { u = new URL(url); } catch { return []; }
+  const vals = { host: u.hostname, port: u.port || '5432', user: decodeURIComponent(u.username), password: decodeURIComponent(u.password), database: u.pathname.replace(/^\//, '') };
+  const pairs = [];
+  for (const [part, keys] of Object.entries(DB_PART_KEYS)) for (const k of keys) if (declared.includes(k)) pairs.push(`${k}=${vals[part]}`);
+  return pairs;
+}
+
 app.post('/api/postgres/:svc/link', validSvc, wrap(async (req, res) => {
   const appName = String(req.body.app || '');
   if (!APP_RE.test(appName)) return res.status(400).json({ error: 'Invalid app name' });
@@ -614,6 +632,8 @@ app.post('/api/apps/from-github', wrap(async (req, res) => {
   if (dbChoice && !SVC_RE.test(dbName)) return res.status(400).json({ error: 'Invalid database name' });
 
   const env = req.body.env && typeof req.body.env === 'object' && !Array.isArray(req.body.env) ? req.body.env : {};
+  // postgres:link refuses to run when DATABASE_URL already exists, so a chosen database always wins over the form value
+  if (dbChoice) delete env.DATABASE_URL;
   const envPairs = Object.entries(env).map(([k, v]) => `${k}=${String(v ?? '')}`);
   if (Object.keys(env).some((k) => !ENV_RE.test(k))) return res.status(400).json({ error: 'Invalid environment variable name' });
 
@@ -639,6 +659,8 @@ app.post('/api/apps/from-github', wrap(async (req, res) => {
       if (!existing) { step(`Creating Postgres database ${dbName}`); await dokku(['postgres:create', dbName], '', { timeout: 5 * 60 * 1000 }); }
       step(`Linking ${dbName} to ${name} (sets DATABASE_URL)`);
       await linkPostgres(dbName, name);
+      const split = await dbPartsConfig(name, Object.keys(env));
+      if (split.length) { step(`Filling ${split.length} database variable(s) from the link`); await dokku(['config:set', '--no-restart', name, ...split]); }
     }
     if (info.private) await dokku(['git:auth', 'github.com', info.owner.login, GITHUB_TOKEN]);
     step(`Deploying ${info.full_name}@${branch}`);
