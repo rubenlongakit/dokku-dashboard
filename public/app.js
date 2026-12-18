@@ -325,7 +325,10 @@ async function showApp(name) {
   const restartLabel = el('label', '', { className: 'hint' });
   restartLabel.append(restartBox, ' Restart the app to apply changes');
   const form = el('form', '', { className: 'row' }), ki = el('input', '', { placeholder: 'KEY', required: true }), vi = el('input', '', { placeholder: 'value' });
-  form.append(ki, vi, el('button', 'Set variable'));
+  const gen = el('button', 'Generate', { type: 'button', title: 'Fill the value with a random 64-character hex string (e.g. for JWT_SECRET)', onclick: () => {
+    vi.value = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  } });
+  form.append(ki, vi, gen, el('button', 'Set variable'));
   form.onsubmit = guard(async (e) => { e.preventDefault(); await api(`/api/apps/${name}/config`, { method: 'PUT', body: JSON.stringify({ key: ki.value, value: vi.value, restart: restartBox.checked }) }); refresh(); });
   box.append(form, restartLabel);
   box.append(el('h4', 'Bulk import'));
