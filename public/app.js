@@ -33,6 +33,40 @@ const guard = (fn) => async (...a) => {
   }
 };
 
+const STATES = { running: ['running', 'ok'], stopped: ['stopped', 'warn'], partial: ['partial', 'warn'], deploying: ['deploying...', 'warn'], undeployed: ['not deployed', ''] };
+const stateOf = (r) => r.Deployed === 'false' ? 'undeployed' : r.Running === 'true' ? 'running' : r.Running === 'mixed' ? 'partial' : 'stopped';
+function statusBadge(app, state) {
+  const b = el('span', '', { className: 'badge live-status' });
+  b.dataset.app = app;
+  setBadge(b, state);
+  return b;
+}
+function setBadge(b, state) {
+  const [text, cls] = STATES[state] || ['unknown', ''];
+  b.textContent = text;
+  b.className = `badge live-status ${cls}${state === 'deploying' ? ' pulse' : ''}`;
+}
+
+// Polls app states every few seconds while the apps list or an app page is visible
+let lastLive = 0;
+async function refreshStatus() {
+  const infos = document.querySelectorAll('.live');
+  const show = (text, cls) => infos.forEach((i) => { i.textContent = text; i.className = `hint live ${cls}`; });
+  try {
+    const states = await api('/api/apps/status');
+    for (const b of document.querySelectorAll('.live-status[data-app]')) if (states[b.dataset.app]) setBadge(b, states[b.dataset.app]);
+    lastLive = Date.now();
+    show(`\u25CF live, updated ${new Date().toLocaleTimeString()}`, 'ok');
+  } catch {
+    show('\u25CF offline, retrying...', 'off');
+  }
+}
+setInterval(() => {
+  const watching = [...document.querySelectorAll('.live-status[data-app]')].some((b) => b.offsetParent);
+  if (!document.hidden && watching) refreshStatus();
+}, 5000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - lastLive > 5000) refreshStatus(); });
+
 const loadApps = guard(async () => {
   const ul = $('apps'); ul.replaceChildren(loadingNode('li'));
   const names = await api('/api/apps');
@@ -40,12 +74,14 @@ const loadApps = guard(async () => {
   if (!names.length) emptyState(ul, 'No apps yet. Create one above.');
   for (const name of names) {
     const li = el('li', '');
-    li.append(el('span', name, { className: 'name' }));
+    li.append(el('span', name, { className: 'name' }), statusBadge(name, 'undeployed'));
+    li.lastChild.textContent = '...';
     const box = el('span', '', { className: 'actions' });
     box.append(el('button', 'Manage', { onclick: () => { location.hash = `app/${name}`; } }),
       el('button', 'Delete', { onclick: guard(async () => { if (confirm(`Destroy ${name}?`)) { await api(`/api/apps/${name}`, { method: 'DELETE' }); loadApps(); loadDbs(); } }) }));
     li.append(box); ul.append(li);
   }
+  refreshStatus();
 });
 
 const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
@@ -58,10 +94,10 @@ async function showApp(name) {
   const box = $('page'); box.replaceChildren(backButton('apps', 'apps'), el('h3', `App: ${name}`));
   const refresh = () => guard(() => showApp(name))();
 
-  const running = info.report.Running === 'true';
   const status = el('p', '');
-  status.append('Status: ', el('span', running ? 'running' : 'not running', { className: `badge ${running ? 'ok' : 'warn'}` }),
-    info.report.Deployed === 'false' ? ' (not deployed yet)' : '');
+  status.append('Status: ', statusBadge(name, stateOf(info.report)));
+  const live = el('span', '', { className: 'hint live' });
+  status.append(' ', live);
   box.append(status);
   if (info.urls.length) box.append(el('p', `URLs: ${info.urls.join(', ')}`));
   const ctl = el('div', '', { className: 'row' });
