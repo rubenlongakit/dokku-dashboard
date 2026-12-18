@@ -32,10 +32,16 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const KEY_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const PUBKEY_RE = /^(ssh-(rsa|ed25519)|ecdsa-sha2-nistp\d+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/=]+( [^\r\n]*)?$/;
 
+// Reuse one SSH connection for all commands: a fresh ssh handshake per command costs far more CPU (on both ends)
+// than the dokku command itself. The control socket lives in a private directory.
+const SSH_MUX_DIR = path.join(os.tmpdir(), `dokku-dashboard-ssh-${process.getuid ? process.getuid() : 'u'}`);
+try { fs.mkdirSync(SSH_MUX_DIR, { recursive: true, mode: 0o700 }); } catch {}
+
 function sshArgsFor(args) {
   // dokku@host forced command takes args directly; other users need the dokku binary
   const remote = DOKKU_SSH_TARGET.startsWith('dokku@') ? args : ['dokku', ...args];
-  const sshArgs = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new'];
+  const sshArgs = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new',
+    '-o', 'ControlMaster=auto', '-o', `ControlPath=${SSH_MUX_DIR}/%C`, '-o', 'ControlPersist=300', '-o', 'ServerAliveInterval=30'];
   if (SSH_KEY_PATH) sshArgs.push('-i', SSH_KEY_PATH);
   sshArgs.push(DOKKU_SSH_TARGET, '--', ...remote.map((a) => `'${a.replace(/'/g, "'\\''")}'`));
   return sshArgs;
@@ -115,7 +121,7 @@ app.get('/api/apps', wrap(async (req, res) => {
 // One ps:report for all apps; cached briefly so several open dashboards don't multiply ssh calls
 let statusCache = { at: 0, promise: null };
 const appStatuses = () => {
-  if (Date.now() - statusCache.at > 2000) {
+  if (Date.now() - statusCache.at > 5000) {
     statusCache = { at: Date.now(), promise: dokku(['ps:report']).then((out) => {
       const result = {};
       let current = null;
