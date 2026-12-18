@@ -229,7 +229,7 @@ const TABS = ['apps', 'databases', 'keys', 'updates'];
 
 async function showNewApp() {
   const box = $('page'); box.replaceChildren(backButton('apps', 'apps'), el('h3', 'Create app from GitHub'));
-  const { configured, repos } = await api('/api/github/repos');
+  const [{ configured, repos }, dbs] = await Promise.all([api('/api/github/repos'), api('/api/postgres').catch(() => null)]);
   if (!configured) {
     box.append(el('p', 'GitHub is not connected. Add a personal access token to the dashboard\'s .env and restart it:'),
       el('pre', 'GITHUB_TOKEN=ghp_xxx'));
@@ -259,25 +259,54 @@ async function showNewApp() {
     branch.value = r.default_branch;
   };
 
+  const dbSel = el('select', '');
+  dbSel.append(el('option', 'No database', { value: '' }), el('option', 'Create a new Postgres database (<app>-db) and link it', { value: 'new' }));
+  for (const d of dbs || []) dbSel.append(el('option', `Link existing database: ${d.name}`, { value: d.name }));
+  const dbLabel = el('label', '', { className: 'hint' });
+  dbLabel.append('Database ', dbs ? '' : '(needs the dokku-postgres plugin) ', dbSel);
+  dbSel.disabled = !dbs;
   const auto = el('input', '', { type: 'checkbox', checked: true });
   const autoLabel = el('label', '', { className: 'hint' });
   autoLabel.append(auto, ' Auto deploy on every push to this branch');
-  form.append(filter, sel, name, branch, autoLabel, el('div', '', {}), status);
-  form.children[5].append(submit);
+  form.append(filter, sel, name, branch, dbLabel, autoLabel, el('div', '', {}), status);
+  form.children[6].append(submit);
   form.onsubmit = guard(async (e) => {
     e.preventDefault();
     if (!sel.value) throw new Error('Select a repository');
     submit.disabled = true;
     status.textContent = 'Creating the app and building it. This can take several minutes...';
+    const log = el('pre', '', { className: 'log' });
+    box.append(log);
+    const done = () => { status.textContent = ''; };
+    let result;
     try {
-      const r = await post('/api/apps/from-github', { repo: sel.value, name: name.value, branch: branch.value, autoDeploy: auto.checked });
-      status.textContent = `App "${r.name}" created and deployed.`;
-      box.append(el('pre', r.output), el('button', 'Manage app', { className: 'primary', onclick: () => { location.hash = `app/${r.name}`; } }));
+      const r = await fetch('/api/apps/from-github', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ repo: sel.value, name: name.value, branch: branch.value, autoDeploy: auto.checked, database: dbSel.value }),
+      });
+      if (!r.ok) throw new Error((await r.json()).error || r.statusText);
+      const reader = r.body.getReader(), dec = new TextDecoder();
+      let text = '';
+      for (;;) {
+        const { value, done: end } = await reader.read();
+        if (end) break;
+        text += dec.decode(value, { stream: true });
+        const shown = text.split('\n::RESULT::')[0];
+        const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
+        log.textContent = shown;
+        if (atBottom) log.scrollTop = log.scrollHeight;
+      }
+      const m = text.match(/::RESULT::(.*)\s*$/);
+      result = m ? JSON.parse(m[1]) : { ok: false, error: 'Connection lost before the deploy finished' };
     } catch (err) {
-      status.textContent = '';
-      submit.disabled = false;
+      log.remove(); done(); submit.disabled = false;
       throw err;
     }
+    done();
+    if (!result.ok) { submit.disabled = false; throw new Error(result.error); }
+    status.textContent = `App "${result.name}" created and deployed.`;
+    form.querySelectorAll('input,select,button').forEach((c) => { c.dataset.keepDisabled = '1'; });
+    box.append(el('button', 'Manage app', { className: 'primary', onclick: () => { location.hash = `app/${result.name}`; } }));
   });
   box.append(form, el('p', 'Dokku clones the repository and builds it (Dockerfile, buildpack, etc.). Private repositories use the server\'s GITHUB_TOKEN.', { className: 'hint' }));
 }

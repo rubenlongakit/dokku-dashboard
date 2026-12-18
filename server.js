@@ -49,6 +49,22 @@ function dokku(args, input, { timeout = 60000, combine = false } = {}) {
   });
 }
 
+// Runs a dokku command and passes its combined output to onData as it arrives (for long builds)
+function dokkuStream(args, onData, timeout = 20 * 60 * 1000) {
+  return new Promise((resolve, reject) => {
+    const p = spawn('ssh', sshArgsFor(args));
+    let tail = '';
+    const onChunk = (d) => { const t = d.toString(); tail = (tail + t).slice(-600); onData(t); };
+    p.stdout.on('data', onChunk);
+    p.stderr.on('data', onChunk);
+    p.stdin.on('error', () => {});
+    p.stdin.end();
+    const timer = setTimeout(() => p.kill(), timeout);
+    p.on('error', (e) => { clearTimeout(timer); reject(e); });
+    p.on('close', (code) => { clearTimeout(timer); code === 0 ? resolve() : reject(new Error(tail.trim() || `exited with code ${code}`)); });
+  });
+}
+
 const safeEqual = (a, b) => {
   const ha = crypto.createHash('sha256').update(a).digest();
   const hb = crypto.createHash('sha256').update(b).digest();
@@ -384,21 +400,44 @@ app.post('/api/apps/from-github', wrap(async (req, res) => {
   if (!GH_REPO_RE.test(repo)) return res.status(400).json({ error: 'Invalid repository' });
   if (!BRANCH_RE.test(branch)) return res.status(400).json({ error: 'Invalid branch name' });
 
+  const dbChoice = String(req.body.database || '');
+  const dbName = dbChoice === 'new' ? `${name}-db`.slice(0, 63) : dbChoice;
+  if (dbChoice && !SVC_RE.test(dbName)) return res.status(400).json({ error: 'Invalid database name' });
+
   // Confirms the token can see the repo and tells us whether it needs credentials
   const info = await gh(`/repos/${repo}`);
-  await dokku(['apps:create', name]);
+
+  // Streams the build output as plain text; the last line is ::RESULT:: followed by JSON
+  res.set({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
+  res.flushHeaders();
+  const write = (t) => { if (!res.writableEnded && !res.destroyed) res.write(t); };
+  const step = (t) => write(`\n-----> ${t}\n`);
+  let created = false;
   try {
+    step(`Creating app ${name}`);
+    await dokku(['apps:create', name]);
+    created = true;
+    if (dbChoice) {
+      const existing = lines(await dokku(['postgres:list']).catch(() => '')).includes(dbName);
+      if (dbChoice === 'new' && existing) throw new Error(`Database "${dbName}" already exists`);
+      if (!existing) { step(`Creating Postgres database ${dbName}`); await dokku(['postgres:create', dbName], '', { timeout: 5 * 60 * 1000 }); }
+      step(`Linking ${dbName} to ${name} (sets DATABASE_URL)`);
+      await dokku(['postgres:link', dbName, name]);
+    }
     if (info.private) await dokku(['git:auth', 'github.com', info.owner.login, GITHUB_TOKEN]);
-    const output = await dokku(['git:sync', '--build', name, `https://github.com/${info.full_name}.git`, branch], '', { timeout: 20 * 60 * 1000, combine: true });
+    step(`Deploying ${info.full_name}@${branch}`);
+    await dokkuStream(['git:sync', '--build', name, `https://github.com/${info.full_name}.git`, branch], write);
     if (req.body.autoDeploy) {
       const data = loadAuto();
       data[name] = { repo: info.full_name, branch, private: !!info.private, last: { at: new Date().toISOString(), ok: true }, webhook: await ensureWebhook(info.full_name) };
       saveAuto(data);
     }
-    res.status(201).json({ name, output: output.split('\n').slice(-40).join('\n') });
+    write(`\n::RESULT::${JSON.stringify({ ok: true, name })}\n`);
   } catch (e) {
-    res.status(500).json({ error: `App "${name}" was created but the deploy failed: ${e.message.slice(-600)}` });
+    const error = created ? `App "${name}" was created but a step failed: ${e.message.slice(-600)}` : e.message;
+    write(`\n::RESULT::${JSON.stringify({ ok: false, name, error })}\n`);
   }
+  res.end();
 }));
 
 // --- Auto deploy on push ---
