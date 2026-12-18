@@ -115,35 +115,48 @@ async function readStream(r, log) {
   return m ? JSON.parse(m[1]) : { ok: false, error: 'Connection lost before the migration finished' };
 }
 
+let appTab = 'overview', currentApp = '';
 async function showApp(name) {
+  if (name !== currentApp) { currentApp = name; appTab = 'overview'; }
   const [info, config, { steps }, domains, le] = await Promise.all([
     api(`/api/apps/${name}/info`), api(`/api/apps/${name}/config`), api(`/api/apps/${name}/instructions`),
     api(`/api/apps/${name}/domains`), api(`/api/apps/${name}/letsencrypt`).catch((e) => ({ unavailable: e.message }))]);
-  const box = $('page'); box.replaceChildren(backButton('apps', 'apps'), el('h3', `App: ${name}`));
+  const page = $('page');
+  page.replaceChildren(backButton('apps', 'apps'));
   const refresh = () => guard(() => showApp(name))();
+  const PANELS = [['overview', 'Overview'], ['deploy', 'Deploy'], ['domains', 'Domains & HTTPS'], ['env', 'Environment'], ['logs', 'Logs']];
+  const panels = Object.fromEntries(PANELS.map(([id]) => [id, el('div', '', { className: 'subpanel', hidden: id !== appTab })]));
+  const card = (id, title) => { const c = el('div', '', { className: 'section' }); c.append(el('h4', title)); panels[id].append(c); return c; };
+  let box = page;
 
-  const status = el('p', '');
-  status.append('Status: ', statusBadge(name, stateOf(info.report)));
-  const live = el('span', '', { className: 'hint live' });
-  status.append(' ', live);
-  box.append(status);
+  const head = el('div', '', { className: 'app-head' });
+  const title = el('div', '', { className: 'app-title' });
+  title.append(el('h3', name), statusBadge(name, stateOf(info.report)), el('span', '', { className: 'hint live' }));
+  head.append(title);
   if (info.urls.length) {
-    const up = el('p', 'URLs: ');
-    info.urls.forEach((u, i) => {
-      if (i) up.append(', ');
-      up.append(/^https?:\/\//.test(u) ? el('a', u, { href: u, target: '_blank', rel: 'noopener noreferrer' }) : u);
-    });
-    box.append(up);
+    const chips = el('div', '', { className: 'chips' });
+    for (const u of info.urls) chips.append(/^https?:\/\//.test(u) ? el('a', u.replace(/^https?:\/\//, ''), { className: 'chip', href: u, target: '_blank', rel: 'noopener noreferrer', title: u }) : el('span', u, { className: 'chip' }));
+    head.append(chips);
   }
-  const ctl = el('div', '', { className: 'row' });
-  box.append(ctl);
+  const ctl = el('div', '', { className: 'toolbar' });
+  ctl.append(el('button', 'Open', { className: 'primary', title: 'Open the app in a new tab', onclick: guard(openApp(name)) }));
   for (const a of ['restart', 'start', 'stop', 'rebuild']) {
-    ctl.append(el('button', a, { onclick: guard(async () => { await post(`/api/apps/${name}/${a}`); refresh(); }) }));
+    ctl.append(el('button', a[0].toUpperCase() + a.slice(1), { onclick: guard(async () => { await post(`/api/apps/${name}/${a}`); refresh(); }) }));
   }
+  head.append(ctl);
+  const subtabs = el('div', '', { className: 'subtabs', role: 'tablist' });
+  for (const [id, label] of PANELS) {
+    subtabs.append(el('button', label, { className: `subtab${id === appTab ? ' active' : ''}`, onclick: () => {
+      appTab = id;
+      for (const [pid] of PANELS) panels[pid].hidden = pid !== id;
+      for (const t of subtabs.children) t.classList.toggle('active', t.textContent === label);
+    } }));
+  }
+  page.append(head, subtabs, ...PANELS.map(([id]) => panels[id]));
 
   const ad = await api(`/api/apps/${name}/autodeploy`);
   const mig = await api(`/api/apps/${name}/migration`);
-  box.append(el('h4', 'Database migration'));
+  box = card('deploy', 'Database migration');
   const mform = el('form', '', { className: 'row' });
   const mcmd = el('input', '', { placeholder: 'npm run migrate:prod', value: mig.command || '', required: true, size: 40 });
   const mrun = el('button', mig.running ? 'Migration running...' : 'Run migration', { className: 'primary', disabled: mig.running });
@@ -167,7 +180,7 @@ async function showApp(name) {
   }
   box.append(mlog, el('p', 'Runs with dokku run in a one-off container using the app\'s environment (including DATABASE_URL). The app must already be deployed. Plain words only, no pipes or &&.', { className: 'hint' }));
 
-  box.append(el('h4', 'Auto deploy (GitHub)'));
+  box = card('deploy', 'Auto deploy (GitHub)');
   if (ad.config) {
     const c = ad.config, l = c.last;
     const p = el('p', '');
@@ -192,7 +205,7 @@ async function showApp(name) {
     box.append(aform);
   }
 
-  box.append(el('h4', 'Domains'));
+  box = card('domains', 'Domains');
   const dtable = el('table', '');
   for (const d of domains) {
     const tr = el('tr', ''), ac = el('td', '');
@@ -205,7 +218,7 @@ async function showApp(name) {
   dform.onsubmit = guard(async (e) => { e.preventDefault(); await post(`/api/apps/${name}/domains`, { domain: di.value }); refresh(); });
   box.append(dform, el('p', 'Point the domain\'s DNS A record at this server before enabling HTTPS.', { className: 'hint' }));
 
-  box.append(el('h4', 'HTTPS (Let\'s Encrypt)'));
+  box = card('domains', 'HTTPS (Let\'s Encrypt)');
   if (le.unavailable) {
     box.append(el('p', `Let's Encrypt is not available: ${le.unavailable}`, { className: 'hint' }),
       el('pre', 'sudo dokku plugin:install https://github.com/dokku/dokku-letsencrypt.git'));
@@ -223,7 +236,7 @@ async function showApp(name) {
     box.append(eform, el('p', 'Set the email once before the first certificate. Ports 80 and 443 must be reachable from the internet.', { className: 'hint' }));
   }
 
-  box.append(el('h4', 'Environment variables'));
+  box = card('env', 'Environment variables');
   const table = el('table', '');
   for (const [k, v] of Object.entries(config)) {
     const tr = el('tr', ''), kc = el('td', k), vc = el('td', v), ac = el('td', '');
@@ -236,11 +249,18 @@ async function showApp(name) {
   form.onsubmit = guard(async (e) => { e.preventDefault(); await api(`/api/apps/${name}/config`, { method: 'PUT', body: JSON.stringify({ key: ki.value, value: vi.value }) }); refresh(); });
   box.append(form);
 
-  box.append(el('h4', 'Logs'));
+  box = card('logs', 'Logs');
   const logs = el('pre', '');
-  box.append(el('button', 'Load last 100 lines', { onclick: guard(async () => { logs.textContent = await (await fetch(`/api/apps/${name}/logs?num=100`)).text(); }) }), logs);
+  box.append(el('button', 'Refresh last 100 lines', { onclick: guard(async () => { logs.textContent = await (await fetch(`/api/apps/${name}/logs?num=100`)).text(); }) }), logs);
 
-  box.append(el('h4', 'Deploy instructions'));
+  const summary = el('div', '', { className: 'tiles' });
+  const tile = (label, value) => { const t = el('div', '', { className: 'tile' }); t.append(el('span', label, { className: 'hint' })); t.append(value); summary.append(t); };
+  tile('Domains', el('strong', String(domains.length)));
+  tile('HTTPS', le.unavailable ? el('strong', 'n/a') : el('span', le.enabled ? 'active' : 'not enabled', { className: `badge ${le.enabled ? 'ok' : 'warn'}` }));
+  tile('Auto deploy', ad.config ? el('strong', `${ad.config.branch}`) : el('strong', 'off'));
+  tile('Env variables', el('strong', String(Object.keys(config).length)));
+  panels.overview.prepend(summary);
+  box = card('overview', 'Deploy instructions');
   for (const s of steps) box.append(el('p', s.title), el('pre', s.cmd));
 }
 
