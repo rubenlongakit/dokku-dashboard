@@ -1,22 +1,41 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Dokku Dashboard</title>
-<style>
-body{font-family:system-ui,sans-serif;max-width:860px;margin:2rem auto;padding:0 1rem;color:#222}
-section{border:1px solid #ddd;border-radius:8px;padding:1rem;margin-bottom:1.5rem}
-li{display:flex;justify-content:space-between;align-items:center;padding:.3rem 0}
-pre{background:#f4f4f4;padding:.6rem;border-radius:6px;overflow:auto}
-input,textarea{width:100%;box-sizing:border-box;margin:.2rem 0;font:inherit}
-button{cursor:pointer;margin-left:.2rem}table{width:100%;border-collapse:collapse}td{padding:.2rem;border-bottom:1px solid #eee;word-break:break-all}select{font:inherit}.err{color:#b00}
-</style></head><body>
-<h1>Dokku Dashboard</h1><p id="err" class="err"></p>
-<section><h2>Apps</h2><ul id="apps"></ul>
-<form id="appForm"><input id="appName" placeholder="new-app-name" required><button>Create app</button></form>
-<div id="detail"></div></section>
-<section><h2>PostgreSQL databases</h2><ul id="dbs"></ul>
-<form id="dbForm"><input id="dbName" placeholder="new-db-name" required><button>Create database</button></form><div id="dbDetail"></div></section>
-<section><h2>SSH keys</h2><ul id="keys"></ul>
-<form id="keyForm"><input id="keyName" placeholder="key name" required>
-<textarea id="keyValue" rows="3" placeholder="ssh-ed25519 AAAA... (public key)" required></textarea><button>Add key</button></form>
-<p>No key yet? Run <code>ssh-keygen -t ed25519 -C "you@example.com"</code> and paste <code>~/.ssh/id_ed25519.pub</code> above.</p></section>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232563eb'/><path d='M7 13h18l-2 9H9zM12 13V9h8v4' fill='none' stroke='white' stroke-width='2' stroke-linejoin='round'/></svg>">
+<link rel="stylesheet" href="style.css">
+</head><body>
+<header class="topbar"><div class="wrap">
+  <span class="brand"><span class="logo">&#9875;</span> Dokku Dashboard</span>
+  <nav><a href="#apps-section">Apps</a><a href="#db-section">Databases</a><a href="#keys-section">SSH keys</a></nav>
+</div></header>
+<main class="wrap">
+<p id="err" class="alert" hidden></p>
+
+<section class="card" id="apps-section">
+  <div class="card-head"><h2>Apps</h2>
+    <form id="appForm" class="inline"><input id="appName" placeholder="new-app-name" pattern="[a-z0-9][a-z0-9\-]*" title="lowercase letters, digits and dashes" required><button class="primary">Create app</button></form>
+  </div>
+  <ul id="apps" class="list"></ul>
+  <div id="detail" class="detail"></div>
+</section>
+
+<section class="card" id="db-section">
+  <div class="card-head"><h2>PostgreSQL databases</h2>
+    <form id="dbForm" class="inline"><input id="dbName" placeholder="new-db-name" required><button class="primary">Create database</button></form>
+  </div>
+  <ul id="dbs" class="list"></ul>
+  <div id="dbDetail" class="detail"></div>
+</section>
+
+<section class="card" id="keys-section">
+  <div class="card-head"><h2>SSH keys</h2></div>
+  <ul id="keys" class="list"></ul>
+  <form id="keyForm" class="stack">
+    <input id="keyName" placeholder="key name" required>
+    <textarea id="keyValue" rows="3" placeholder="ssh-ed25519 AAAA... (public key)" required></textarea>
+    <div><button class="primary">Add key</button></div>
+  </form>
+  <p class="hint">No key yet? Run <code>ssh-keygen -t ed25519 -C "you@example.com"</code> and paste <code>~/.ssh/id_ed25519.pub</code> above.</p>
+</section>
+</main>
 <script src="app.js"></script></body></html>

@@ -1,5 +1,11 @@
 const $ = (id) => document.getElementById(id);
-const el = (tag, text, props = {}) => Object.assign(document.createElement(tag), { textContent: text }, props);
+const DANGER = /^(delete|unset|remove|unlink|unexpose|stop)/i;
+const el = (tag, text, props = {}) => {
+  const node = Object.assign(document.createElement(tag), { textContent: text }, props);
+  if (tag === 'button' && DANGER.test(text)) node.classList.add('danger');
+  return node;
+};
+const emptyState = (ul, text) => ul.append(el('li', text, { className: 'empty' }));
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json' } });
@@ -8,14 +14,19 @@ async function api(path, opts = {}) {
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
 }
-const guard = (fn) => async (...a) => { $('err').textContent = ''; try { await fn(...a); } catch (e) { $('err').textContent = e.message; } };
+const guard = (fn) => async (...a) => {
+  const err = $('err'); err.hidden = true;
+  try { await fn(...a); } catch (e) { err.textContent = e.message; err.hidden = false; }
+};
 
 const loadApps = guard(async () => {
   const ul = $('apps'); ul.replaceChildren();
-  for (const name of await api('/api/apps')) {
+  const names = await api('/api/apps');
+  if (!names.length) emptyState(ul, 'No apps yet. Create one above.');
+  for (const name of names) {
     const li = el('li', '');
-    li.append(el('span', name));
-    const box = el('span', '');
+    li.append(el('span', name, { className: 'name' }));
+    const box = el('span', '', { className: 'actions' });
     box.append(el('button', 'Manage', { onclick: guard(() => showApp(name)) }),
       el('button', 'Delete', { onclick: guard(async () => { if (confirm(`Destroy ${name}?`)) { await api(`/api/apps/${name}`, { method: 'DELETE' }); $('detail').replaceChildren(); loadApps(); loadDbs(); } }) }));
     li.append(box); ul.append(li);
@@ -30,10 +41,16 @@ async function showApp(name) {
   const box = $('detail'); box.replaceChildren(el('h3', `App: ${name}`));
   const refresh = () => guard(() => showApp(name))();
 
-  box.append(el('p', `Status: ${info.report.Running === 'true' ? 'running' : 'not running'}${info.report.Deployed === 'false' ? ' (not deployed yet)' : ''}`));
+  const running = info.report.Running === 'true';
+  const status = el('p', '');
+  status.append('Status: ', el('span', running ? 'running' : 'not running', { className: `badge ${running ? 'ok' : 'warn'}` }),
+    info.report.Deployed === 'false' ? ' (not deployed yet)' : '');
+  box.append(status);
   if (info.urls.length) box.append(el('p', `URLs: ${info.urls.join(', ')}`));
+  const ctl = el('div', '', { className: 'row' });
+  box.append(ctl);
   for (const a of ['restart', 'start', 'stop', 'rebuild']) {
-    box.append(el('button', a, { onclick: guard(async () => { await post(`/api/apps/${name}/${a}`); refresh(); }) }));
+    ctl.append(el('button', a, { onclick: guard(async () => { await post(`/api/apps/${name}/${a}`); refresh(); }) }));
   }
 
   box.append(el('h4', 'Environment variables'));
@@ -44,7 +61,7 @@ async function showApp(name) {
     tr.append(kc, vc, ac); table.append(tr);
   }
   box.append(table);
-  const form = el('form', ''), ki = el('input', '', { placeholder: 'KEY', required: true }), vi = el('input', '', { placeholder: 'value' });
+  const form = el('form', '', { className: 'row' }), ki = el('input', '', { placeholder: 'KEY', required: true }), vi = el('input', '', { placeholder: 'value' });
   form.append(ki, vi, el('button', 'Set variable'));
   form.onsubmit = guard(async (e) => { e.preventDefault(); await api(`/api/apps/${name}/config`, { method: 'PUT', body: JSON.stringify({ key: ki.value, value: vi.value }) }); refresh(); });
   box.append(form);
@@ -88,10 +105,12 @@ async function showDb(name) {
 const loadDbs = guard(async () => {
   const [dbs, apps] = await Promise.all([api('/api/postgres'), api('/api/apps')]);
   const ul = $('dbs'); ul.replaceChildren();
+  if (!dbs.length) emptyState(ul, 'No databases yet. Create one above (needs the dokku-postgres plugin).');
   for (const db of dbs) {
     const li = el('li', '');
-    const left = el('span', `${db.name} — linked: ${db.apps.join(', ') || 'none'}`);
-    const right = el('span', '');
+    const left = el('span', '');
+    left.append(el('span', db.name, { className: 'name' }), el('span', `linked: ${db.apps.join(', ') || 'none'}`, { className: 'sub' }));
+    const right = el('span', '', { className: 'actions' });
     const sel = el('select', '');
     for (const a of apps) sel.append(el('option', a, { value: a }));
     right.append(sel,
@@ -106,9 +125,13 @@ $('dbForm').onsubmit = guard(async (e) => { e.preventDefault(); await post('/api
 
 const loadKeys = guard(async () => {
   const ul = $('keys'); ul.replaceChildren();
-  for (const k of await api('/api/keys')) {
+  const keys = await api('/api/keys');
+  if (!keys.length) emptyState(ul, 'No SSH keys registered.');
+  for (const k of keys) {
     const li = el('li', '');
-    li.append(el('span', `${k.name} ${k.fingerprint}`),
+    const left = el('span', '');
+    left.append(el('span', k.name, { className: 'name' }), el('span', k.fingerprint, { className: 'sub' }));
+    li.append(left,
       el('button', 'Remove', { onclick: guard(async () => { await api(`/api/keys/${k.name}`, { method: 'DELETE' }); loadKeys(); }) }));
     ul.append(li);
   }

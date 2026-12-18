@@ -36,6 +36,7 @@ function dokku(args, input) {
     const p = execFile('ssh', sshArgsFor(args), { timeout: 60000 }, (err, stdout, stderr) =>
       err ? reject(new Error((stderr || err.message).trim())) : resolve(stdout)
     );
+    p.stdin.on('error', () => {}); // ssh may exit before reading stdin; its exit status reports the failure
     p.stdin.end(input || '');
   });
 }
@@ -212,6 +213,7 @@ app.post('/api/postgres/:svc/import', validSvc, express.raw({ type: '*/*', limit
     p.stderr.on('data', (d) => { err += d; });
     p.on('error', reject);
     p.on('close', (code) => (code === 0 ? resolve() : reject(new Error(err.trim() || 'Import failed'))));
+    p.stdin.on('error', () => {});
     p.stdin.end(req.body);
   });
   res.json({ ok: true });
