@@ -57,3 +57,6 @@ td:last-child{text-align:right;white-space:nowrap}
 .hint{color:var(--muted);font-size:.85rem}
 .row{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;margin:.4rem 0}
 @media(max-width:600px){.inline{width:100%}.inline input{flex:1}}
+button:disabled{opacity:.6;cursor:not-allowed}
+button.busy::before{content:"";display:inline-block;width:.8em;height:.8em;margin-right:.5em;vertical-align:-.1em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}

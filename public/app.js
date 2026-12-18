@@ -14,9 +14,20 @@ async function api(path, opts = {}) {
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
 }
+// Shows a spinner on the clicked/submitted button and disables the form's controls while the action runs
 const guard = (fn) => async (...a) => {
   const err = $('err'); err.hidden = true;
+  const ev = a[0] && a[0].target ? a[0] : null;
+  const btn = ev && (ev.submitter || (ev.currentTarget && ev.currentTarget.tagName === 'BUTTON' ? ev.currentTarget : null));
+  const form = btn && btn.form;
+  const locked = [...(form ? form.querySelectorAll('input,select,button') : btn ? [btn] : [])].filter((c) => !c.disabled);
+  locked.forEach((c) => { c.disabled = true; });
+  if (btn) btn.classList.add('busy');
   try { await fn(...a); } catch (e) { err.textContent = e.message; err.hidden = false; }
+  finally {
+    locked.forEach((c) => { if (!c.dataset.keepDisabled) c.disabled = false; });
+    if (btn) btn.classList.remove('busy');
+  }
 };
 
 const loadApps = guard(async () => {
@@ -267,15 +278,14 @@ async function showNewApp() {
   form.onsubmit = guard(async (e) => {
     e.preventDefault();
     if (!sel.value) throw new Error('Select a repository');
-    submit.disabled = true;
     status.textContent = 'Creating the app and building it. This can take several minutes...';
     try {
       const r = await post('/api/apps/from-github', { repo: sel.value, name: name.value, branch: branch.value, autoDeploy: auto.checked });
       status.textContent = `App "${r.name}" created and deployed.`;
+      form.querySelectorAll('input,select,button').forEach((c) => { c.dataset.keepDisabled = '1'; });
       box.append(el('pre', r.output), el('button', 'Manage app', { className: 'primary', onclick: () => { location.hash = `app/${r.name}`; } }));
     } catch (err) {
       status.textContent = '';
-      submit.disabled = false;
       throw err;
     }
   });
