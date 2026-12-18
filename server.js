@@ -12,6 +12,7 @@ const {
   DASHBOARD_PASSWORD,
   GITHUB_TOKEN,
   GITHUB_WEBHOOK_SECRET,
+  PUBLIC_URL,
   DATA_FILE = path.join(__dirname, 'autodeploy.json'),
   PORT = 3000,
 } = process.env;
@@ -327,12 +328,40 @@ app.delete('/api/keys/:name', wrap(async (req, res) => {
 const GH_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const BRANCH_RE = /^[A-Za-z0-9_][A-Za-z0-9._\/-]{0,99}$/;
 
-async function gh(path) {
+async function gh(path, { method = 'GET', body } = {}) {
   const r = await fetch(`${process.env.GITHUB_API || "https://api.github.com"}${path}`, {
-    headers: { Authorization: `Bearer ${GITHUB_TOKEN}`, Accept: 'application/vnd.github+json', 'User-Agent': 'dokku-dashboard' },
+    method,
+    headers: { Authorization: `Bearer ${GITHUB_TOKEN}`, Accept: 'application/vnd.github+json', 'User-Agent': 'dokku-dashboard', 'Content-Type': 'application/json' },
+    body: body && JSON.stringify(body),
   });
   if (!r.ok) throw new Error(`GitHub API error ${r.status}`);
-  return r.json();
+  return r.status === 204 ? null : r.json();
+}
+
+// Creates (or updates) the push webhook on the repo. Never throws: the result is shown in the UI.
+const hookUrl = () => `${PUBLIC_URL.replace(/\/+$/, '')}/api/webhooks/github`;
+async function ensureWebhook(repo) {
+  if (!GITHUB_TOKEN || !PUBLIC_URL || !GITHUB_WEBHOOK_SECRET) return { ok: false, message: 'Not automatic: set GITHUB_TOKEN, GITHUB_WEBHOOK_SECRET and PUBLIC_URL to create webhooks automatically' };
+  try {
+    const config = { url: hookUrl(), content_type: 'json', secret: GITHUB_WEBHOOK_SECRET };
+    const existing = (await gh(`/repos/${repo}/hooks?per_page=100`)).find((h) => h.config && h.config.url === config.url);
+    if (existing) {
+      await gh(`/repos/${repo}/hooks/${existing.id}`, { method: 'PATCH', body: { config, events: ['push'], active: true } });
+      return { ok: true, message: 'Webhook already present (updated)' };
+    }
+    await gh(`/repos/${repo}/hooks`, { method: 'POST', body: { name: 'web', config, events: ['push'], active: true } });
+    return { ok: true, message: 'Webhook created' };
+  } catch (e) {
+    return { ok: false, message: `Could not create the webhook (${e.message}). The token needs admin:repo_hook (classic) or Webhooks read/write (fine-grained) and admin access to the repo` };
+  }
+}
+
+async function removeWebhook(repo) {
+  if (!GITHUB_TOKEN || !PUBLIC_URL) return;
+  try {
+    const hook = (await gh(`/repos/${repo}/hooks?per_page=100`)).find((h) => h.config && h.config.url === hookUrl());
+    if (hook) await gh(`/repos/${repo}/hooks/${hook.id}`, { method: 'DELETE' });
+  } catch { /* best effort */ }
 }
 
 app.get('/api/github/repos', wrap(async (req, res) => {
@@ -363,7 +392,7 @@ app.post('/api/apps/from-github', wrap(async (req, res) => {
     const output = await dokku(['git:sync', '--build', name, `https://github.com/${info.full_name}.git`, branch], '', { timeout: 20 * 60 * 1000, combine: true });
     if (req.body.autoDeploy) {
       const data = loadAuto();
-      data[name] = { repo: info.full_name, branch, private: !!info.private, last: { at: new Date().toISOString(), ok: true } };
+      data[name] = { repo: info.full_name, branch, private: !!info.private, last: { at: new Date().toISOString(), ok: true }, webhook: await ensureWebhook(info.full_name) };
       saveAuto(data);
     }
     res.status(201).json({ name, output: output.split('\n').slice(-40).join('\n') });
@@ -405,7 +434,7 @@ function queueDeploy(name) {
 
 app.get('/api/apps/:name/autodeploy', wrap(async (req, res) => {
   const cfg = loadAuto()[req.params.name];
-  res.json({ webhookConfigured: !!GITHUB_WEBHOOK_SECRET, deploying: running.has(req.params.name), config: cfg || null });
+  res.json({ webhookConfigured: !!GITHUB_WEBHOOK_SECRET, autoWebhook: !!(GITHUB_TOKEN && PUBLIC_URL && GITHUB_WEBHOOK_SECRET), deploying: running.has(req.params.name), config: cfg || null });
 }));
 
 app.put('/api/apps/:name/autodeploy', wrap(async (req, res) => {
@@ -418,15 +447,18 @@ app.put('/api/apps/:name/autodeploy', wrap(async (req, res) => {
   let isPrivate = false;
   if (GITHUB_TOKEN) isPrivate = !!(await gh(`/repos/${repo}`)).private;
   const data = loadAuto();
-  data[name] = { repo, branch, private: isPrivate, last: (data[name] || {}).last };
+  data[name] = { repo, branch, private: isPrivate, last: (data[name] || {}).last, webhook: await ensureWebhook(repo) };
   saveAuto(data);
   res.json(data[name]);
 }));
 
 app.delete('/api/apps/:name/autodeploy', wrap(async (req, res) => {
   const data = loadAuto();
+  const old = data[req.params.name];
   delete data[req.params.name];
   saveAuto(data);
+  // Keep the webhook while another app still deploys from the same repo
+  if (old && !Object.values(data).some((c) => c.repo.toLowerCase() === old.repo.toLowerCase())) await removeWebhook(old.repo);
   res.json({ ok: true });
 }));
 
