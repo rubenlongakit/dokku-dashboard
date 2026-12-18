@@ -49,6 +49,10 @@ function setBadge(b, state) {
 
 // Polls app states every few seconds while the apps list or an app page is visible
 let lastLive = 0;
+const fmtDuration = (ms) => {
+  const s = Math.round(ms / 1000);
+  return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`;
+};
 const ago = (sec) => {
   const d = Math.max(0, Date.now() / 1000 - sec);
   if (d < 60) return 'just now';
@@ -61,8 +65,9 @@ async function refreshStatus() {
     const [states, deploys] = await Promise.all([api('/api/apps/status'), api('/api/apps/deploys').catch(() => ({}))]);
     for (const b of document.querySelectorAll('.live-status[data-app]')) if (states[b.dataset.app]) setBadge(b, states[b.dataset.app]);
     for (const s of document.querySelectorAll('.deployed[data-app]')) {
-      const t = deploys[s.dataset.app], state = states[s.dataset.app];
-      s.textContent = state === 'deploying' ? 'deploying now...' : t ? `deployed ${ago(t)}` : '';
+      const d = deploys[s.dataset.app] || {}, state = states[s.dataset.app], t = d.finished || d.started;
+      s.textContent = state === 'deploying' ? 'deploying now...'
+        : !t ? '' : d.ms !== undefined ? `${d.ok ? 'deployed' : 'deploy failed'} ${ago(t)}, took ${fmtDuration(d.ms)}` : `deployed ${ago(t)}`;
       s.title = t ? new Date(t * 1000).toLocaleString() : '';
     }
     lastLive = Date.now();
