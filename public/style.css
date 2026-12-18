@@ -62,3 +62,9 @@ button.busy::before{content:"";display:inline-block;width:.8em;height:.8em;margi
 @keyframes spin{to{transform:rotate(360deg)}}
 pre.log{max-height:22rem;overflow:auto;white-space:pre-wrap;word-break:break-word}
 .spinner{display:inline-block;width:.9em;height:.9em;margin-right:.5em;vertical-align:-.15em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .7s linear infinite}
+.live{font-size:.75rem;font-weight:400;margin-left:.5rem}.live.ok{color:var(--ok)}.live.off{color:var(--warn)}
+.badge.pulse{animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.45}}
+.list li .name{flex:1}
+.badge.live-status:not(.ok):not(.warn){background:var(--border);color:var(--muted)}
+.list li .live-status{margin-right:1rem}

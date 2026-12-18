@@ -23,6 +23,7 @@ if (!DASHBOARD_PASSWORD || !DOKKU_SSH_TARGET) {
 }
 
 const APP_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const building = new Set(); // apps being created/deployed from GitHub
 const SVC_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const ENV_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const DOMAIN_RE = /^(?=.{1,253}$)(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
@@ -108,6 +109,38 @@ const lines = (s) => s.split('\n').map((l) => l.trim()).filter(Boolean);
 app.get('/api/apps', wrap(async (req, res) => {
   const out = await dokku(['apps:list']);
   res.json(lines(out).filter((l) => !l.startsWith('=====>')));
+}));
+
+// One ps:report for all apps; cached briefly so several open dashboards don't multiply ssh calls
+let statusCache = { at: 0, promise: null };
+const appStatuses = () => {
+  if (Date.now() - statusCache.at > 2000) {
+    statusCache = { at: Date.now(), promise: dokku(['ps:report']).then((out) => {
+      const result = {};
+      let current = null;
+      for (const l of lines(out)) {
+        const m = l.match(/^=====> (\S+) ps information/);
+        if (m) { current = result[m[1]] = {}; continue; }
+        const i = l.indexOf(':');
+        if (current && i > 0) current[l.slice(0, i).trim()] = l.slice(i + 1).trim();
+      }
+      return result;
+    }) };
+    statusCache.promise.catch(() => { statusCache.at = 0; });
+  }
+  return statusCache.promise;
+};
+
+app.get('/api/apps/status', wrap(async (req, res) => {
+  const reports = await appStatuses();
+  const out = {};
+  for (const [name, r] of Object.entries(reports)) {
+    out[name] = building.has(name) || running.has(name) ? 'deploying'
+      : r.Deployed === 'false' ? 'undeployed'
+      : r.Running === 'true' ? 'running'
+      : r.Running === 'mixed' ? 'partial' : 'stopped';
+  }
+  res.json(out);
 }));
 
 app.post('/api/apps', wrap(async (req, res) => {
@@ -436,14 +469,17 @@ app.post('/api/apps/from-github', wrap(async (req, res) => {
     }
     if (info.private) await dokku(['git:auth', 'github.com', info.owner.login, GITHUB_TOKEN]);
     step(`Deploying ${info.full_name}@${branch}`);
+    building.add(name);
     await dokkuStream(['git:sync', '--build', name, `https://github.com/${info.full_name}.git`, branch], write);
     if (req.body.autoDeploy) {
       const data = loadAuto();
       data[name] = { repo: info.full_name, branch, private: !!info.private, last: { at: new Date().toISOString(), ok: true }, webhook: await ensureWebhook(info.full_name) };
       saveAuto(data);
     }
+    building.delete(name);
     write(`\n::RESULT::${JSON.stringify({ ok: true, name })}\n`);
   } catch (e) {
+    building.delete(name);
     const error = created ? `App "${name}" was created but a step failed: ${e.message.slice(-600)}` : e.message;
     write(`\n::RESULT::${JSON.stringify({ ok: false, name, error })}\n`);
   }
