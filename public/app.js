@@ -57,6 +57,34 @@ async function showApp(name) {
   for (const s of steps) box.append(el('p', s.title), el('pre', s.cmd));
 }
 
+async function showDb(name) {
+  const info = await api(`/api/postgres/${name}`);
+  const box = $('dbDetail'); box.replaceChildren(el('h3', `Database: ${name}`));
+  const refresh = () => guard(() => showDb(name))();
+  const table = el('table', '');
+  for (const [k, v] of Object.entries(info)) { const tr = el('tr', ''); tr.append(el('td', k), el('td', v)); table.append(tr); }
+  box.append(table);
+
+  box.append(el('button', 'Restart', { onclick: guard(async () => { await post(`/api/postgres/${name}/restart`); refresh(); }) }));
+  const port = el('input', '', { placeholder: 'host port (optional)', style: 'width:12rem' });
+  box.append(port,
+    el('button', 'Expose', { onclick: guard(async () => { await post(`/api/postgres/${name}/expose`, port.value ? { port: port.value } : {}); refresh(); }) }),
+    el('button', 'Unexpose', { onclick: guard(async () => { await post(`/api/postgres/${name}/unexpose`); refresh(); }) }));
+  box.append(el('p', 'Exposing publishes the database port on the server; make sure your firewall only allows trusted IPs.'));
+
+  box.append(el('h4', 'Backup'), el('a', 'Download dump', { href: `/api/postgres/${name}/export` }));
+  const file = el('input', '', { type: 'file' });
+  box.append(el('h4', 'Restore'), file, el('button', 'Import dump (overwrites data)', { onclick: guard(async () => {
+    if (!file.files[0] || !confirm(`Overwrite ${name} with this dump?`)) return;
+    const r = await fetch(`/api/postgres/${name}/import`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file.files[0] });
+    if (!r.ok) throw new Error((await r.json()).error);
+    alert('Import complete');
+  }) }));
+
+  const logs = el('pre', '');
+  box.append(el('h4', 'Logs'), el('button', 'Load last 100 lines', { onclick: guard(async () => { logs.textContent = await (await fetch(`/api/postgres/${name}/logs?num=100`)).text(); }) }), logs);
+}
+
 const loadDbs = guard(async () => {
   const [dbs, apps] = await Promise.all([api('/api/postgres'), api('/api/apps')]);
   const ul = $('dbs'); ul.replaceChildren();
@@ -69,7 +97,7 @@ const loadDbs = guard(async () => {
     right.append(sel,
       el('button', 'Link', { onclick: guard(async () => { await post(`/api/postgres/${db.name}/link`, { app: sel.value }); loadDbs(); }) }),
       el('button', 'Unlink', { onclick: guard(async () => { await post(`/api/postgres/${db.name}/unlink`, { app: sel.value }); loadDbs(); }) }),
-      el('button', 'Info', { onclick: guard(async () => { const i = await api(`/api/postgres/${db.name}`); alert(Object.entries(i).map(([k, v]) => `${k}: ${v}`).join('\n')); }) }),
+      el('button', 'Manage', { onclick: guard(() => showDb(db.name)) }),
       el('button', 'Delete', { onclick: guard(async () => { if (confirm(`Destroy database ${db.name} and its data?`)) { await api(`/api/postgres/${db.name}`, { method: 'DELETE' }); loadDbs(); } }) }));
     li.append(left, right); ul.append(li);
   }

@@ -14,6 +14,6 @@ The server SSHes to your Dokku host (`DOKKU_SSH_TARGET`) with `SSH_KEY_PATH`. Us
 ## Features
 - List / create / destroy apps
 - Per-app management: status, URLs, restart/start/stop/rebuild, environment variables, logs
-- PostgreSQL databases: create / destroy, info, link / unlink to apps (requires the [dokku-postgres](https://github.com/dokku/dokku-postgres) plugin: `sudo dokku plugin:install https://github.com/dokku/dokku-postgres.git`)
+- PostgreSQL databases: create / destroy, info, info/connection string, restart, expose/unexpose, logs, backup (download dump) and restore (import), link / unlink to apps (requires the [dokku-postgres](https://github.com/dokku/dokku-postgres) plugin: `sudo dokku plugin:install https://github.com/dokku/dokku-postgres.git`)
 - Per-app deploy instructions (git remote, push, GitHub Actions snippet)
 - List / add / remove SSH keys
