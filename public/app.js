@@ -400,34 +400,8 @@ const loadKeys = guard(async () => {
 
 $('appForm').onsubmit = guard(async (e) => { e.preventDefault(); await api('/api/apps', { method: 'POST', body: JSON.stringify({ name: $('appName').value }) }); $('appName').value = ''; loadApps(); });
 $('keyForm').onsubmit = guard(async (e) => { e.preventDefault(); await api('/api/keys', { method: 'POST', body: JSON.stringify({ name: $('keyName').value, key: $('keyValue').value }) }); e.target.reset(); loadKeys(); });
-const loadUpdate = guard(async () => {
-  const box = $('updateInfo'); box.replaceChildren(loadingNode());
-  const s = await api('/api/update/status');
-  box.replaceChildren(el('p', `Current: ${s.current} on ${s.branch}`));
-  if (s.error) box.append(el('p', s.error, { className: 'hint' }));
-  const badge = el('p', '');
-  badge.append(el('span', s.behind ? `${s.behind} new commit${s.behind > 1 ? 's' : ''} available` : 'Up to date', { className: `badge ${s.behind ? 'warn' : 'ok'}` }));
-  box.append(badge);
-  if (s.incoming.length) box.append(el('pre', s.incoming.join('\n')));
-  box.append(el('button', 'Pull latest', { className: 'primary', onclick: guard(async () => {
-    const r = await post('/api/update/pull');
-    const out = el('pre', [r.output, r.npmOutput].filter(Boolean).join('\n'));
-    box.append(out);
-    if (r.updated && r.serverChanged) {
-      box.append(el('p', 'Server code changed; restart to apply it.', { className: 'hint' }),
-        el('button', 'Restart dashboard', { onclick: guard(async () => {
-          await post('/api/update/restart');
-          box.append(el('p', 'Restarting... the page will reload.', { className: 'hint' }));
-          setTimeout(() => location.reload(), 4000);
-        }) }));
-    } else if (r.updated) {
-      box.append(el('p', 'Updated. Reload the page to use the new UI.', { className: 'hint' }));
-    }
-  }) }));
-});
-$('checkUpdates').onclick = loadUpdate;
 
-const TABS = ['apps', 'databases', 'keys', 'server', 'updates'];
+const TABS = ['apps', 'databases', 'keys', 'server'];
 
 async function showNewApp() {
   const box = $('page'); box.replaceChildren(backButton('apps', 'apps'), el('h3', 'Create app from GitHub'));
@@ -522,7 +496,6 @@ function selectTab(name) {
   for (const p of document.querySelectorAll('.panel')) p.hidden = p.dataset.panel !== name;
   history.replaceState(null, '', `#${name}`);
   if (name === 'server') loadServer();
-  if (name === 'updates' && !$('updateInfo').hasChildNodes()) loadUpdate();
 }
 for (const t of document.querySelectorAll('.tab')) t.onclick = () => selectTab(t.dataset.tab);
 
@@ -558,7 +531,7 @@ async function loadServer() {
   }, 5000);
 }
 
-// Hash routes: #apps | #databases | #keys | #server | #updates | #app/<name> | #db/<name> | #new-app
+// Hash routes: #apps | #databases | #keys | #server | #app/<name> | #db/<name> | #new-app
 let onPage = false;
 function route() {
   const h = location.hash.slice(1);

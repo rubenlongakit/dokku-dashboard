@@ -757,15 +757,6 @@ const git = (args) => new Promise((resolve, reject) => {
 });
 let updating = false;
 
-app.get('/api/update/status', wrap(async (req, res) => {
-  const [current, branch] = await Promise.all([git(['log', '-1', '--format=%h %s (%cr)']), git(['rev-parse', '--abbrev-ref', 'HEAD'])]);
-  await git(['fetch', '--quiet']);
-  const upstream = await git(['rev-parse', '--abbrev-ref', '@{u}']).catch(() => null);
-  if (!upstream) return res.json({ current, branch, behind: 0, incoming: [], error: 'No upstream branch configured' });
-  const incoming = (await git(['log', '--format=%h %s', `HEAD..${upstream}`])).split('\n').filter(Boolean);
-  res.json({ current, branch, behind: incoming.length, incoming: incoming.slice(0, 20) });
-}));
-
 async function selfUpdate() {
   if (updating) throw Object.assign(new Error('An update is already running'), { status: 409 });
   updating = true;
@@ -783,10 +774,6 @@ async function selfUpdate() {
     updating = false;
   }
 }
-
-app.post('/api/update/pull', wrap(async (req, res) => {
-  try { res.json(await selfUpdate()); } catch (e) { res.status(e.status || 500).json({ error: e.message }); }
-}));
 
 // Auto-update: a push to the dashboard's own repo/branch (same GitHub webhook as app auto deploy) pulls and restarts
 let selfRepo = null;
@@ -808,11 +795,5 @@ async function autoUpdateSelf(branch) {
     if (r.updated && r.serverChanged) restartService();
   } catch (e) { console.error(`auto-update failed: ${e.message}`); }
 }
-
-// Exits so the service manager (systemd Restart=always) starts the new code
-app.post('/api/update/restart', (req, res) => {
-  res.json({ ok: true });
-  res.on('finish', () => setTimeout(() => process.exit(0), 200));
-});
 
 app.listen(PORT, () => console.log(`dokku-dashboard listening on ${PORT}`));
