@@ -5,6 +5,7 @@ const el = (tag, text, props = {}) => {
   if (tag === 'button' && DANGER.test(text)) node.classList.add('danger');
   return node;
 };
+const loadingNode = (tag = 'p') => { const n = el(tag, ' Loading...', { className: 'hint loading' }); n.prepend(el('span', '', { className: 'spinner' })); return n; };
 const emptyState = (ul, text) => ul.append(el('li', text, { className: 'empty' }));
 
 async function api(path, opts = {}) {
@@ -14,14 +15,28 @@ async function api(path, opts = {}) {
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
 }
+// Shows a spinner on the clicked/submitted button and disables the form's controls while the action runs
 const guard = (fn) => async (...a) => {
   const err = $('err'); err.hidden = true;
-  try { await fn(...a); } catch (e) { err.textContent = e.message; err.hidden = false; }
+  const ev = a[0] && a[0].target ? a[0] : null;
+  const btn = ev && (ev.submitter || (ev.currentTarget && ev.currentTarget.tagName === 'BUTTON' ? ev.currentTarget : null));
+  const form = btn && btn.form;
+  const locked = [...(form ? form.querySelectorAll('input,select,button') : btn ? [btn] : [])].filter((c) => !c.disabled);
+  locked.forEach((c) => { c.disabled = true; });
+  if (btn) btn.classList.add('busy');
+  try { await fn(...a); } catch (e) {
+    document.querySelectorAll('.loading').forEach((n) => n.remove());
+    err.textContent = e.message; err.hidden = false;
+  } finally {
+    locked.forEach((c) => { if (!c.dataset.keepDisabled) c.disabled = false; });
+    if (btn) btn.classList.remove('busy');
+  }
 };
 
 const loadApps = guard(async () => {
-  const ul = $('apps'); ul.replaceChildren();
+  const ul = $('apps'); ul.replaceChildren(loadingNode('li'));
   const names = await api('/api/apps');
+  ul.replaceChildren(); // also clears rows from an overlapping load
   if (!names.length) emptyState(ul, 'No apps yet. Create one above.');
   for (const name of names) {
     const li = el('li', '');
@@ -162,8 +177,9 @@ async function showDb(name) {
 }
 
 const loadDbs = guard(async () => {
+  const ul = $('dbs'); ul.replaceChildren(loadingNode('li'));
   const [dbs, apps] = await Promise.all([api('/api/postgres'), api('/api/apps')]);
-  const ul = $('dbs'); ul.replaceChildren();
+  ul.replaceChildren();
   if (!dbs.length) emptyState(ul, 'No databases yet. Create one above (needs the dokku-postgres plugin).');
   for (const db of dbs) {
     const li = el('li', '');
@@ -183,8 +199,9 @@ const loadDbs = guard(async () => {
 $('dbForm').onsubmit = guard(async (e) => { e.preventDefault(); await post('/api/postgres', { name: $('dbName').value }); e.target.reset(); loadDbs(); });
 
 const loadKeys = guard(async () => {
-  const ul = $('keys'); ul.replaceChildren();
+  const ul = $('keys'); ul.replaceChildren(loadingNode('li'));
   const keys = await api('/api/keys');
+  ul.replaceChildren();
   if (!keys.length) emptyState(ul, 'No SSH keys registered.');
   for (const k of keys) {
     const li = el('li', '');
@@ -199,7 +216,7 @@ const loadKeys = guard(async () => {
 $('appForm').onsubmit = guard(async (e) => { e.preventDefault(); await api('/api/apps', { method: 'POST', body: JSON.stringify({ name: $('appName').value }) }); $('appName').value = ''; loadApps(); });
 $('keyForm').onsubmit = guard(async (e) => { e.preventDefault(); await api('/api/keys', { method: 'POST', body: JSON.stringify({ name: $('keyName').value, key: $('keyValue').value }) }); e.target.reset(); loadKeys(); });
 const loadUpdate = guard(async () => {
-  const box = $('updateInfo'); box.replaceChildren(el('p', 'Checking...', { className: 'hint' }));
+  const box = $('updateInfo'); box.replaceChildren(loadingNode());
   const s = await api('/api/update/status');
   box.replaceChildren(el('p', `Current: ${s.current} on ${s.branch}`));
   if (s.error) box.append(el('p', s.error, { className: 'hint' }));
@@ -275,7 +292,6 @@ async function showNewApp() {
   form.onsubmit = guard(async (e) => {
     e.preventDefault();
     if (!sel.value) throw new Error('Select a repository');
-    submit.disabled = true;
     status.textContent = 'Creating the app and building it. This can take several minutes...';
     const log = el('pre', '', { className: 'log' });
     box.append(log);
@@ -338,7 +354,7 @@ function route() {
     $('tabs').hidden = true;
     for (const p of document.querySelectorAll('.panel')) p.hidden = true;
     page.hidden = false;
-    page.replaceChildren(el('p', 'Loading...', { className: 'hint' }));
+    page.replaceChildren(loadingNode());
     window.scrollTo(0, 0);
     guard(view)();
     return;
