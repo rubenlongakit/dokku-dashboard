@@ -49,12 +49,22 @@ function setBadge(b, state) {
 
 // Polls app states every few seconds while the apps list or an app page is visible
 let lastLive = 0;
+const ago = (sec) => {
+  const d = Math.max(0, Date.now() / 1000 - sec);
+  if (d < 60) return 'just now';
+  for (const [n, u] of [[86400, 'd'], [3600, 'h'], [60, 'm']]) if (d >= n) return `${Math.floor(d / n)}${u} ago`;
+};
 async function refreshStatus() {
   const infos = document.querySelectorAll('.live');
   const show = (text, cls) => infos.forEach((i) => { i.textContent = text; i.className = `hint live ${cls}`; });
   try {
-    const states = await api('/api/apps/status');
+    const [states, deploys] = await Promise.all([api('/api/apps/status'), api('/api/apps/deploys').catch(() => ({}))]);
     for (const b of document.querySelectorAll('.live-status[data-app]')) if (states[b.dataset.app]) setBadge(b, states[b.dataset.app]);
+    for (const s of document.querySelectorAll('.deployed[data-app]')) {
+      const t = deploys[s.dataset.app], state = states[s.dataset.app];
+      s.textContent = state === 'deploying' ? 'deploying now...' : t ? `deployed ${ago(t)}` : '';
+      s.title = t ? new Date(t * 1000).toLocaleString() : '';
+    }
     lastLive = Date.now();
     show(`\u25CF live, updated ${new Date().toLocaleTimeString()}`, 'ok');
   } catch {
@@ -85,8 +95,13 @@ const loadApps = guard(async () => {
   if (!names.length) emptyState(ul, 'No apps yet. Create one above.');
   for (const name of names) {
     const li = el('li', '');
-    li.append(el('span', name, { className: 'name' }), statusBadge(name, 'undeployed'));
-    li.lastChild.textContent = '...';
+    const left = el('span', '', { className: 'app-left' });
+    const badge = statusBadge(name, 'undeployed');
+    badge.textContent = '...';
+    const dep = el('span', '', { className: 'sub deployed' });
+    dep.dataset.app = name;
+    left.append(el('span', name, { className: 'name' }), badge, dep);
+    li.append(left);
     const box = el('span', '', { className: 'actions' });
     box.append(el('button', 'Open', { title: 'Open the app in a new tab', onclick: guard(openApp(name)) }),
       el('button', 'Manage', { onclick: () => { location.hash = `app/${name}`; } }),

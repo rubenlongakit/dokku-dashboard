@@ -96,3 +96,4 @@ textarea.bulk{width:100%;box-sizing:border-box;font-family:ui-monospace,monospac
 .bar span{display:block;height:100%;background:var(--ok);transition:width .4s}
 .bar.warn span{background:var(--warn)}
 .bar.danger span{background:var(--danger)}
+.app-left{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;min-width:0}

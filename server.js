@@ -132,6 +132,26 @@ const appStatuses = () => {
   return statusCache.promise;
 };
 
+// Unix time each app's git repo was last updated (push or git:sync), i.e. when its last deploy started; cached briefly
+let deployCache = { at: 0, promise: null };
+app.get('/api/apps/deploys', wrap(async (req, res) => {
+  if (Date.now() - deployCache.at > 10000) {
+    deployCache = { at: Date.now(), promise: dokku(['git:report']).then((out) => {
+      const result = {};
+      let current = null;
+      for (const l of lines(out)) {
+        const m = l.match(/^=====> (\S+) git information/);
+        if (m) { current = m[1]; continue; }
+        const t = l.match(/^Git last updated at:\s*(\d+)/i);
+        if (current && t) result[current] = Number(t[1]);
+      }
+      return result;
+    }) };
+    deployCache.promise.catch(() => { deployCache.at = 0; });
+  }
+  res.json(await deployCache.promise);
+}));
+
 app.get('/api/apps/status', wrap(async (req, res) => {
   const reports = await appStatuses();
   const out = {};
