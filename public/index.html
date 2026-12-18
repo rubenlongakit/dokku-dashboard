@@ -7,12 +7,14 @@ section{border:1px solid #ddd;border-radius:8px;padding:1rem;margin-bottom:1.5re
 li{display:flex;justify-content:space-between;align-items:center;padding:.3rem 0}
 pre{background:#f4f4f4;padding:.6rem;border-radius:6px;overflow:auto}
 input,textarea{width:100%;box-sizing:border-box;margin:.2rem 0;font:inherit}
-button{cursor:pointer}.err{color:#b00}
+button{cursor:pointer;margin-left:.2rem}table{width:100%;border-collapse:collapse}td{padding:.2rem;border-bottom:1px solid #eee;word-break:break-all}select{font:inherit}.err{color:#b00}
 </style></head><body>
 <h1>Dokku Dashboard</h1><p id="err" class="err"></p>
 <section><h2>Apps</h2><ul id="apps"></ul>
 <form id="appForm"><input id="appName" placeholder="new-app-name" required><button>Create app</button></form>
-<div id="instructions"></div></section>
+<div id="detail"></div></section>
+<section><h2>PostgreSQL databases</h2><ul id="dbs"></ul>
+<form id="dbForm"><input id="dbName" placeholder="new-db-name" required><button>Create database</button></form></section>
 <section><h2>SSH keys</h2><ul id="keys"></ul>
 <form id="keyForm"><input id="keyName" placeholder="key name" required>
 <textarea id="keyValue" rows="3" placeholder="ssh-ed25519 AAAA... (public key)" required></textarea><button>Add key</button></form>
