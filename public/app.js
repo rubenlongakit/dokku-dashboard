@@ -67,6 +67,10 @@ async function refreshStatus() {
     if (Date.now() - deployInfo.at > 30000) deployInfo = { at: Date.now(), data: await api('/api/apps/deploys').catch(() => deployInfo.data) };
     const states = await api('/api/apps/status'), deploys = deployInfo.data;
     for (const b of document.querySelectorAll('.live-status[data-app]')) if (states[b.dataset.app]) setBadge(b, states[b.dataset.app]);
+    for (const b of document.querySelectorAll('button[data-redeploy]')) {
+      const n = b.dataset.redeploy;
+      b.hidden = !(states[n] === 'undeployed' && deploys[n] && deploys[n].source);
+    }
     for (const s of document.querySelectorAll('.deployed[data-app]')) {
       const d = deploys[s.dataset.app] || {}, state = states[s.dataset.app], t = d.finished || d.started;
       s.textContent = state === 'deploying' ? 'deploying now...'
@@ -102,6 +106,14 @@ const openApp = (name) => async () => {
   } catch (e) { if (w) w.close(); throw e; }
 };
 
+// Streams a redeploy of an existing app into a log element and returns the final result
+async function runRedeploy(name, log) {
+  log.hidden = false; log.textContent = 'Starting...';
+  const r = await fetch(`/api/apps/${name}/redeploy`, { method: 'POST' });
+  if (!r.ok) { log.hidden = true; throw new Error((await r.json()).error || r.statusText); }
+  return readStream(r, log);
+}
+
 const loadApps = guard(async () => {
   const ul = $('apps'); ul.replaceChildren(loadingNode('li'));
   const names = await api('/api/apps');
@@ -117,7 +129,9 @@ const loadApps = guard(async () => {
     left.append(el('span', name, { className: 'name' }), badge, dep);
     li.append(left);
     const box = el('span', '', { className: 'actions' });
-    box.append(el('button', 'Open', { title: 'Open the app in a new tab', onclick: guard(openApp(name)) }),
+    const redeploy = el('button', 'Redeploy', { className: 'primary', hidden: true, title: 'This app is not deployed; retry the deploy', onclick: () => { currentApp = name; appTab = 'deploy'; location.hash = `app/${name}`; } });
+    redeploy.dataset.redeploy = name;
+    box.append(redeploy, el('button', 'Open', { title: 'Open the app in a new tab', onclick: guard(openApp(name)) }),
       el('button', 'Manage', { onclick: () => { location.hash = `app/${name}`; } }),
       el('button', 'Delete', { onclick: guard(async () => { if (confirm(`Destroy ${name}?`)) { await api(`/api/apps/${name}`, { method: 'DELETE' }); loadApps(); loadDbs(); } }) }));
     li.append(box); ul.append(li);
@@ -208,6 +222,17 @@ async function showApp(name) {
 
   const ad = await api(`/api/apps/${name}/autodeploy`);
   const mig = await api(`/api/apps/${name}/migration`);
+  if (ad.source) {
+    box = card('deploy', 'Deploy');
+    const rlog = el('pre', '', { className: 'log', hidden: true });
+    box.append(el('p', `Source: ${ad.source.repo} (${ad.source.branch})`, { className: 'hint' }),
+      el('button', info.report.Deployed === 'false' ? 'Redeploy (retry failed deploy)' : 'Redeploy', { className: 'primary', onclick: guard(async () => {
+        const result = await runRedeploy(name, rlog);
+        if (!result.ok) throw new Error(result.error);
+        refresh();
+      }) }), rlog);
+  }
+
   box = card('deploy', 'Database migration');
   const mform = el('form', '', { className: 'row' });
   const mcmd = el('input', '', { placeholder: 'npm run migrate:prod', value: mig.command || '', required: true, size: 40 });
@@ -565,7 +590,18 @@ async function showNewApp() {
       throw err;
     }
     done();
-    if (!result.ok) { submit.disabled = false; throw new Error(result.error); }
+    if (!result.ok && result.created) {
+      // The app exists now, so creating it again would fail; offer to retry the deploy instead
+      const retry = el('button', 'Redeploy', { className: 'primary', onclick: guard(async () => {
+        status.textContent = 'Building...';
+        const rr = await runRedeploy(result.name, log).catch((err) => ({ ok: false, error: err.message }));
+        status.textContent = rr.ok ? `App "${result.name}" deployed.` : `Deploy failed: ${rr.error}`;
+        if (rr.ok) { retry.remove(); box.append(el('button', 'Manage app', { className: 'primary', onclick: () => { location.hash = `app/${result.name}`; } })); }
+      }) });
+      box.append(retry, el('button', 'Manage app', { onclick: () => { location.hash = `app/${result.name}`; } }));
+      form.querySelectorAll('input,select,button').forEach((c) => { c.dataset.keepDisabled = '1'; });
+    }
+    if (!result.ok) { submit.disabled = !!result.created; throw new Error(result.error); }
     status.textContent = `App "${result.name}" created and deployed.`;
     form.querySelectorAll('input,select,button').forEach((c) => { c.dataset.keepDisabled = '1'; });
     box.append(el('button', 'Manage app', { className: 'primary', onclick: () => { location.hash = `app/${result.name}`; } }));

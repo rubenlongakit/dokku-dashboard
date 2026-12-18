@@ -146,9 +146,17 @@ const DEPLOYS_FILE = path.join(path.dirname(DATA_FILE), 'deploys.json');
 const loadDeploys = () => { try { return JSON.parse(fs.readFileSync(DEPLOYS_FILE, 'utf8')); } catch { return {}; } };
 function recordDeploy(name, startedAt, ok) {
   const data = loadDeploys();
-  data[name] = { finished: Math.floor(Date.now() / 1000), ms: Date.now() - startedAt, ok };
+  data[name] = { ...data[name], finished: Math.floor(Date.now() / 1000), ms: Date.now() - startedAt, ok };
   fs.writeFileSync(DEPLOYS_FILE, JSON.stringify(data, null, 2), { mode: 0o600 });
 }
+
+// Remembers where an app was created from, so a failed first deploy can be retried without recreating the app
+function saveSource(name, source) {
+  const data = loadDeploys();
+  data[name] = { ...data[name], source };
+  fs.writeFileSync(DEPLOYS_FILE, JSON.stringify(data, null, 2), { mode: 0o600 });
+}
+const sourceOf = (name) => { const c = loadAuto()[name]; return c ? { repo: c.repo, branch: c.branch, private: !!c.private } : (loadDeploys()[name] || {}).source || null; };
 
 // Unix time each app's git repo was last updated (push or git:sync), i.e. when its last deploy started; cached
 let deployCache = { at: 0, promise: null };
@@ -603,6 +611,7 @@ app.post('/api/apps/from-github', wrap(async (req, res) => {
     step(`Creating app ${name}`);
     await dokku(['apps:create', name]);
     created = true;
+    saveSource(name, { repo: info.full_name, branch, private: !!info.private });
     if (domain) { step(`Setting domain ${domain}`); await dokku(['domains:set', name, domain]); }
     if (dbChoice) {
       const existing = lines(await dokku(['postgres:list']).catch(() => '')).includes(dbName);
@@ -628,7 +637,7 @@ app.post('/api/apps/from-github', wrap(async (req, res) => {
   } catch (e) {
     building.delete(name);
     const error = created ? `App "${name}" was created but a step failed: ${e.message.slice(-600)}` : e.message;
-    write(`\n::RESULT::${JSON.stringify({ ok: false, name, error })}\n`);
+    write(`\n::RESULT::${JSON.stringify({ ok: false, name, error, created })}\n`);
   }
   res.end();
 }));
@@ -668,7 +677,7 @@ function queueDeploy(name) {
 
 app.get('/api/apps/:name/autodeploy', wrap(async (req, res) => {
   const cfg = loadAuto()[req.params.name];
-  res.json({ webhookConfigured: !!GITHUB_WEBHOOK_SECRET, autoWebhook: !!(GITHUB_TOKEN && PUBLIC_URL && GITHUB_WEBHOOK_SECRET), deploying: running.has(req.params.name), config: cfg || null });
+  res.json({ webhookConfigured: !!GITHUB_WEBHOOK_SECRET, autoWebhook: !!(GITHUB_TOKEN && PUBLIC_URL && GITHUB_WEBHOOK_SECRET), deploying: running.has(req.params.name), config: cfg || null, source: sourceOf(req.params.name) });
 }));
 
 app.put('/api/apps/:name/autodeploy', wrap(async (req, res) => {
@@ -700,6 +709,35 @@ app.post('/api/apps/:name/autodeploy/run', wrap(async (req, res) => {
   if (!loadAuto()[req.params.name]) return res.status(404).json({ error: 'Auto deploy is not set up for this app' });
   queueDeploy(req.params.name);
   res.status(202).json({ ok: true });
+}));
+
+// Re-runs the deploy of an app that already exists (e.g. its first build failed), streaming the build output
+app.post('/api/apps/:name/redeploy', validApp, wrap(async (req, res) => {
+  const name = req.params.name;
+  const src = sourceOf(name);
+  if (!src) return res.status(404).json({ error: 'The GitHub repository for this app is unknown. Enable auto deploy with owner/repo first.' });
+  if (!GITHUB_TOKEN && src.private) return res.status(400).json({ error: 'GITHUB_TOKEN is not configured on the server' });
+  if (building.has(name) || running.has(name)) return res.status(409).json({ error: 'A deploy is already running for this app' });
+  res.set({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
+  res.flushHeaders();
+  const write = (t) => { if (!res.writableEnded && !res.destroyed) res.write(t); };
+  const result = { at: new Date().toISOString() };
+  const t0 = Date.now();
+  building.add(name);
+  try {
+    if (src.private) await dokku(['git:auth', 'github.com', src.repo.split('/')[0], GITHUB_TOKEN]);
+    write(`\n-----> Deploying ${src.repo}@${src.branch}\n`);
+    await dokkuStream(['git:sync', '--build', name, `https://github.com/${src.repo}.git`, src.branch], write);
+    result.ok = true;
+  } catch (e) {
+    result.ok = false; result.error = e.message.slice(-600);
+  }
+  building.delete(name);
+  recordDeploy(name, t0, result.ok);
+  const data = loadAuto();
+  if (data[name]) { data[name].last = result; saveAuto(data); }
+  write(`\n::RESULT::${JSON.stringify(result)}\n`);
+  res.end();
 }));
 
 // --- Database migrations: run the app's own migration command in a one-off container (dokku run) ---
