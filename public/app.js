@@ -99,6 +99,22 @@ const loadApps = guard(async () => {
 const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
 const backButton = (tab, label) => el('button', `\u2190 Back to ${label}`, { className: 'back', onclick: () => { location.hash = tab; } });
 
+// Reads a streamed text response (output followed by a ::RESULT:: JSON line) into a log element
+async function readStream(r, log) {
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let text = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    text += dec.decode(value, { stream: true });
+    const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 20;
+    log.textContent = text.split('\n::RESULT::')[0];
+    if (atBottom) log.scrollTop = log.scrollHeight;
+  }
+  const m = text.match(/::RESULT::(.*)\s*$/);
+  return m ? JSON.parse(m[1]) : { ok: false, error: 'Connection lost before the migration finished' };
+}
+
 async function showApp(name) {
   const [info, config, { steps }, domains, le] = await Promise.all([
     api(`/api/apps/${name}/info`), api(`/api/apps/${name}/config`), api(`/api/apps/${name}/instructions`),
@@ -126,6 +142,31 @@ async function showApp(name) {
   }
 
   const ad = await api(`/api/apps/${name}/autodeploy`);
+  const mig = await api(`/api/apps/${name}/migration`);
+  box.append(el('h4', 'Database migration'));
+  const mform = el('form', '', { className: 'row' });
+  const mcmd = el('input', '', { placeholder: 'npm run migrate:prod', value: mig.command || '', required: true, size: 40 });
+  const mrun = el('button', mig.running ? 'Migration running...' : 'Run migration', { className: 'primary', disabled: mig.running });
+  mform.append(mcmd, mrun);
+  const mlog = el('pre', '', { className: 'log', hidden: true });
+  mform.onsubmit = guard(async (e) => {
+    e.preventDefault();
+    if (!confirm(`Run "${mcmd.value}" in a one-off container for ${name}? Make sure it is safe to run against the live database.`)) return;
+    mlog.hidden = false; mlog.textContent = 'Starting...';
+    const r = await fetch(`/api/apps/${name}/migrate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ command: mcmd.value }) });
+    if (!r.ok) { mlog.hidden = true; throw new Error((await r.json()).error || r.statusText); }
+    const result = await readStream(r, mlog);
+    if (!result.ok) throw new Error(`Migration failed: ${result.error}`);
+    mlog.append('\nMigration finished successfully.');
+  });
+  box.append(mform);
+  if (mig.last) {
+    const lp = el('p', '', { className: 'hint' });
+    lp.append('Last run: ', el('span', mig.last.ok ? 'succeeded' : 'failed', { className: `badge ${mig.last.ok ? 'ok' : 'warn'}` }), ` ${new Date(mig.last.at).toLocaleString()}`);
+    box.append(lp);
+  }
+  box.append(mlog, el('p', 'Runs with dokku run in a one-off container using the app\'s environment (including DATABASE_URL). The app must already be deployed. Plain words only, no pipes or &&.', { className: 'hint' }));
+
   box.append(el('h4', 'Auto deploy (GitHub)'));
   if (ad.config) {
     const c = ad.config, l = c.last;

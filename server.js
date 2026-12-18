@@ -553,6 +553,55 @@ app.post('/api/apps/:name/autodeploy/run', wrap(async (req, res) => {
   res.status(202).json({ ok: true });
 }));
 
+// --- Database migrations: run the app's own migration command in a one-off container (dokku run) ---
+const MIGRATIONS_FILE = path.join(path.dirname(DATA_FILE), 'migrations.json');
+const loadMig = () => { try { return JSON.parse(fs.readFileSync(MIGRATIONS_FILE, 'utf8')); } catch { return {}; } };
+const saveMig = (data) => fs.writeFileSync(MIGRATIONS_FILE, JSON.stringify(data, null, 2), { mode: 0o600 });
+const migrating = new Set();
+// Plain words only: the command is split on spaces and passed as separate arguments, never through a shell
+const MIGRATE_CMD_RE = /^[A-Za-z0-9_@%+=:,./-]+( [A-Za-z0-9_@%+=:,./-]+)*$/;
+const validCommand = (c) => typeof c === 'string' && c.length <= 200 && MIGRATE_CMD_RE.test(c);
+
+app.get('/api/apps/:name/migration', validApp, wrap(async (req, res) => {
+  res.json({ ...(loadMig()[req.params.name] || { command: '' }), running: migrating.has(req.params.name) });
+}));
+
+app.put('/api/apps/:name/migration', validApp, wrap(async (req, res) => {
+  const command = String(req.body.command || '').trim();
+  if (!validCommand(command)) return res.status(400).json({ error: 'Invalid command: use plain words only, e.g. npm run migrate:prod (no quotes, pipes or &&)' });
+  const data = loadMig();
+  data[req.params.name] = { ...data[req.params.name], command };
+  saveMig(data);
+  res.json(data[req.params.name]);
+}));
+
+// Streams the migration output as plain text; the last line is ::RESULT:: followed by JSON
+app.post('/api/apps/:name/migrate', validApp, wrap(async (req, res) => {
+  const name = req.params.name;
+  const command = String(req.body.command || '').trim();
+  if (!validCommand(command)) return res.status(400).json({ error: 'Invalid command: use plain words only, e.g. npm run migrate:prod (no quotes, pipes or &&)' });
+  if (migrating.has(name)) return res.status(409).json({ error: 'A migration is already running for this app' });
+  migrating.add(name);
+  res.set({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
+  res.flushHeaders();
+  const write = (t) => { if (!res.writableEnded && !res.destroyed) res.write(t); };
+  write(`-----> dokku run ${name} ${command}\n\n`);
+  const result = { at: new Date().toISOString() };
+  try {
+    await dokkuStream(['run', name, ...command.split(' ')], write, 10 * 60 * 1000);
+    result.ok = true;
+  } catch (e) {
+    result.ok = false;
+    result.error = e.message.slice(-600);
+  }
+  const data = loadMig();
+  data[name] = { ...data[name], command, last: result };
+  saveMig(data);
+  migrating.delete(name);
+  write(`\n::RESULT::${JSON.stringify(result)}\n`);
+  res.end();
+}));
+
 // --- Self-update (git pull) ---
 const git = (args) => new Promise((resolve, reject) => {
   // safe.directory lets the service user pull even if the checkout is owned by someone else
