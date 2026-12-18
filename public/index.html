@@ -8,7 +8,7 @@
   <span class="brand"><span class="logo">&#9875;</span> Dokku Dashboard</span>
 </div></header>
 <main class="wrap">
-<div class="tabs" role="tablist">
+<div class="tabs" id="tabs" role="tablist">
   <button class="tab" role="tab" data-tab="apps">Apps</button>
   <button class="tab" role="tab" data-tab="databases">Databases</button>
   <button class="tab" role="tab" data-tab="keys">SSH keys</button>
@@ -16,12 +16,13 @@
 </div>
 <p id="err" class="alert" hidden></p>
 
+<section class="card" id="page" hidden></section>
+
 <section class="card panel" id="apps-section" data-panel="apps">
   <div class="card-head"><h2>Apps</h2>
-    <form id="appForm" class="inline"><input id="appName" placeholder="new-app-name" pattern="[a-z0-9][a-z0-9\-]*" title="lowercase letters, digits and dashes" required><button class="primary">Create app</button></form>
+    <form id="appForm" class="inline"><input id="appName" placeholder="new-app-name" pattern="[a-z0-9][a-z0-9\-]*" title="lowercase letters, digits and dashes" required><button class="primary">Create empty app</button><a class="btn primary" href="#new-app">Create from GitHub</a></form>
   </div>
   <ul id="apps" class="list"></ul>
-  <div id="detail" class="detail"></div>
 </section>
 
 <section class="card panel" id="db-section" data-panel="databases">
@@ -29,7 +30,6 @@
     <form id="dbForm" class="inline"><input id="dbName" placeholder="new-db-name" required><button class="primary">Create database</button></form>
   </div>
   <ul id="dbs" class="list"></ul>
-  <div id="dbDetail" class="detail"></div>
 </section>
 
 <section class="card panel" id="updates-section" data-panel="updates">

@@ -13,6 +13,8 @@ The server SSHes to your Dokku host (`DOKKU_SSH_TARGET`) with `SSH_KEY_PATH`. Us
 
 ## Features
 - List / create / destroy apps
+- Create an app from a GitHub repository: pick a repo and branch, and Dokku clones and builds it (`git:sync --build`). Needs `GITHUB_TOKEN` in `.env` (private repos are cloned with it via `dokku git:auth`, which stores the token on the Dokku host).
+- Manage opens on its own page with a Back button (apps and databases)
 - Per-app management: status, URLs, restart/start/stop/rebuild, environment variables, logs
 - PostgreSQL databases: create / destroy, info, info/connection string, restart, expose/unexpose, logs, backup (download dump) and restore (import), link / unlink to apps (requires the [dokku-postgres](https://github.com/dokku/dokku-postgres) plugin: `sudo dokku plugin:install https://github.com/dokku/dokku-postgres.git`)
 - Per-app deploy instructions (git remote, push, GitHub Actions snippet)

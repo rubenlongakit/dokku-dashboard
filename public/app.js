@@ -27,19 +27,20 @@ const loadApps = guard(async () => {
     const li = el('li', '');
     li.append(el('span', name, { className: 'name' }));
     const box = el('span', '', { className: 'actions' });
-    box.append(el('button', 'Manage', { onclick: guard(() => showApp(name)) }),
-      el('button', 'Delete', { onclick: guard(async () => { if (confirm(`Destroy ${name}?`)) { await api(`/api/apps/${name}`, { method: 'DELETE' }); $('detail').replaceChildren(); loadApps(); loadDbs(); } }) }));
+    box.append(el('button', 'Manage', { onclick: () => { location.hash = `app/${name}`; } }),
+      el('button', 'Delete', { onclick: guard(async () => { if (confirm(`Destroy ${name}?`)) { await api(`/api/apps/${name}`, { method: 'DELETE' }); loadApps(); loadDbs(); } }) }));
     li.append(box); ul.append(li);
   }
 });
 
 const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+const backButton = (tab, label) => el('button', `\u2190 Back to ${label}`, { className: 'back', onclick: () => { location.hash = tab; } });
 
 async function showApp(name) {
   const [info, config, { steps }, domains, le] = await Promise.all([
     api(`/api/apps/${name}/info`), api(`/api/apps/${name}/config`), api(`/api/apps/${name}/instructions`),
     api(`/api/apps/${name}/domains`), api(`/api/apps/${name}/letsencrypt`).catch((e) => ({ unavailable: e.message }))]);
-  const box = $('detail'); box.replaceChildren(el('h3', `App: ${name}`));
+  const box = $('page'); box.replaceChildren(backButton('apps', 'apps'), el('h3', `App: ${name}`));
   const refresh = () => guard(() => showApp(name))();
 
   const running = info.report.Running === 'true';
@@ -108,7 +109,7 @@ async function showApp(name) {
 
 async function showDb(name) {
   const info = await api(`/api/postgres/${name}`);
-  const box = $('dbDetail'); box.replaceChildren(el('h3', `Database: ${name}`));
+  const box = $('page'); box.replaceChildren(backButton('databases', 'databases'), el('h3', `Database: ${name}`));
   const refresh = () => guard(() => showDb(name))();
   const table = el('table', '');
   for (const [k, v] of Object.entries(info)) { const tr = el('tr', ''); tr.append(el('td', k), el('td', v)); table.append(tr); }
@@ -148,7 +149,7 @@ const loadDbs = guard(async () => {
     right.append(sel,
       el('button', 'Link', { onclick: guard(async () => { await post(`/api/postgres/${db.name}/link`, { app: sel.value }); loadDbs(); }) }),
       el('button', 'Unlink', { onclick: guard(async () => { await post(`/api/postgres/${db.name}/unlink`, { app: sel.value }); loadDbs(); }) }),
-      el('button', 'Manage', { onclick: guard(() => showDb(db.name)) }),
+      el('button', 'Manage', { onclick: () => { location.hash = `db/${db.name}`; } }),
       el('button', 'Delete', { onclick: guard(async () => { if (confirm(`Destroy database ${db.name} and its data?`)) { await api(`/api/postgres/${db.name}`, { method: 'DELETE' }); loadDbs(); } }) }));
     li.append(left, right); ul.append(li);
   }
@@ -199,6 +200,58 @@ const loadUpdate = guard(async () => {
 $('checkUpdates').onclick = loadUpdate;
 
 const TABS = ['apps', 'databases', 'keys', 'updates'];
+
+async function showNewApp() {
+  const box = $('page'); box.replaceChildren(backButton('apps', 'apps'), el('h3', 'Create app from GitHub'));
+  const { configured, repos } = await api('/api/github/repos');
+  if (!configured) {
+    box.append(el('p', 'GitHub is not connected. Add a personal access token to the dashboard\'s .env and restart it:'),
+      el('pre', 'GITHUB_TOKEN=ghp_xxx'));
+    return;
+  }
+  const form = el('form', '', { className: 'stack' });
+  const filter = el('input', '', { placeholder: 'Filter repositories...' });
+  const sel = el('select', '', { size: 8, required: true });
+  const name = el('input', '', { placeholder: 'app name', required: true, pattern: '[a-z0-9][a-z0-9\\-]*' });
+  const branch = el('input', '', { placeholder: 'branch', required: true });
+  const submit = el('button', 'Create & deploy', { className: 'primary' });
+  const status = el('p', '', { className: 'hint' });
+  const byName = new Map(repos.map((r) => [r.full_name, r]));
+
+  const render = () => {
+    sel.replaceChildren();
+    const q = filter.value.toLowerCase();
+    for (const r of repos.filter((x) => x.full_name.toLowerCase().includes(q))) {
+      sel.append(el('option', `${r.full_name}${r.private ? ' (private)' : ''}`, { value: r.full_name }));
+    }
+  };
+  filter.oninput = render; render();
+  sel.onchange = () => {
+    const r = byName.get(sel.value);
+    if (!r) return;
+    name.value = r.full_name.split('/')[1].toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+    branch.value = r.default_branch;
+  };
+
+  form.append(filter, sel, name, branch, el('div', '', {}), status);
+  form.children[4].append(submit);
+  form.onsubmit = guard(async (e) => {
+    e.preventDefault();
+    if (!sel.value) throw new Error('Select a repository');
+    submit.disabled = true;
+    status.textContent = 'Creating the app and building it. This can take several minutes...';
+    try {
+      const r = await post('/api/apps/from-github', { repo: sel.value, name: name.value, branch: branch.value });
+      status.textContent = `App "${r.name}" created and deployed.`;
+      box.append(el('pre', r.output), el('button', 'Manage app', { className: 'primary', onclick: () => { location.hash = `app/${r.name}`; } }));
+    } catch (err) {
+      status.textContent = '';
+      submit.disabled = false;
+      throw err;
+    }
+  });
+  box.append(form, el('p', 'Dokku clones the repository and builds it (Dockerfile, buildpack, etc.). Private repositories use the server\'s GITHUB_TOKEN.', { className: 'hint' }));
+}
 function selectTab(name) {
   if (!TABS.includes(name)) name = 'apps';
   for (const t of document.querySelectorAll('.tab')) {
@@ -210,6 +263,32 @@ function selectTab(name) {
   if (name === 'updates' && !$('updateInfo').hasChildNodes()) loadUpdate();
 }
 for (const t of document.querySelectorAll('.tab')) t.onclick = () => selectTab(t.dataset.tab);
-selectTab(location.hash.slice(1));
+
+// Hash routes: #apps | #databases | #keys | #updates | #app/<name> | #db/<name> | #new-app
+let onPage = false;
+function route() {
+  const h = location.hash.slice(1);
+  const [kind, ...rest] = h.split('/');
+  const arg = rest.join('/');
+  const page = $('page');
+  const view = h === 'new-app' ? showNewApp : kind === 'app' && arg ? () => showApp(arg) : kind === 'db' && arg ? () => showDb(arg) : null;
+  $('err').hidden = true;
+  if (view) {
+    onPage = true;
+    $('tabs').hidden = true;
+    for (const p of document.querySelectorAll('.panel')) p.hidden = true;
+    page.hidden = false;
+    page.replaceChildren(el('p', 'Loading...', { className: 'hint' }));
+    window.scrollTo(0, 0);
+    guard(view)();
+    return;
+  }
+  page.hidden = true;
+  $('tabs').hidden = false;
+  selectTab(h);
+  if (onPage) { onPage = false; loadApps(); loadDbs(); }
+}
+window.addEventListener('hashchange', route);
+route();
 
 loadApps(); loadKeys(); loadDbs();

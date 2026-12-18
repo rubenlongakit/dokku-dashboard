@@ -19,7 +19,11 @@ body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-ap
 .tab{border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--muted);font-size:.95rem;padding:.7rem 1rem;margin-bottom:-1px}
 .tab:hover{color:var(--primary);border-color:transparent}
 .tab.active{color:var(--primary);border-bottom-color:var(--primary);font-weight:600}
-.panel[hidden]{display:none}
+.panel[hidden],.tabs[hidden],#page[hidden]{display:none}
+.stack select{width:100%}
+.back{margin-bottom:.8rem}
+.btn.primary{background:var(--primary);border-color:var(--primary);color:#fff}
+.btn.primary:hover{background:var(--primary-h);border-color:var(--primary-h);color:#fff}
 main.wrap{padding-top:1.5rem;padding-bottom:3rem}
 .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:1.2rem 1.4rem;margin-bottom:1.5rem;box-shadow:0 1px 2px rgb(0 0 0/.04);scroll-margin-top:72px}
 .card-head{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;justify-content:space-between;margin-bottom:.75rem}
