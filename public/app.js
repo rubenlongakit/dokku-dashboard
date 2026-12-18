@@ -83,11 +83,17 @@ setInterval(() => {
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - lastLive > 5000) refreshStatus(); });
 
 // Opens the app's first URL in a new tab. The tab is opened synchronously so popup blockers allow it.
+// App URLs are prefetched so the common case opens instantly instead of waiting for an ssh round trip
+const urlCache = new Map();
+const webUrl = (list) => (list || []).find((u) => /^https?:\/\//.test(u));
+const prefetchUrls = () => api('/api/apps/urls').then((all) => { for (const [n, l] of Object.entries(all)) urlCache.set(n, l); }).catch(() => {});
 const openApp = (name) => async () => {
+  const cached = webUrl(urlCache.get(name));
+  if (cached) return void window.open(cached, '_blank', 'noopener');
   const w = window.open('', '_blank');
   if (w) w.opener = null;
   try {
-    const url = (await api(`/api/apps/${name}/info`)).urls.find((u) => /^https?:\/\//.test(u));
+    const url = webUrl((await api(`/api/apps/${name}/info`)).urls);
     if (!url) throw new Error(`${name} has no URL yet (deploy it first)`);
     if (w) w.location.href = url; else window.open(url, '_blank', 'noopener');
   } catch (e) { if (w) w.close(); throw e; }
@@ -114,6 +120,7 @@ const loadApps = guard(async () => {
     li.append(box); ul.append(li);
   }
   refreshStatus();
+  prefetchUrls();
 });
 
 const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
@@ -162,6 +169,7 @@ async function showApp(name) {
   const [info, config, { steps }, domains, le] = await Promise.all([
     api(`/api/apps/${name}/info`), api(`/api/apps/${name}/config`), api(`/api/apps/${name}/instructions`),
     api(`/api/apps/${name}/domains`), api(`/api/apps/${name}/letsencrypt`).catch((e) => ({ unavailable: e.message }))]);
+  urlCache.set(name, info.urls);
   const page = $('page');
   page.replaceChildren(backButton('apps', 'apps'));
   const refresh = () => guard(() => showApp(name))();

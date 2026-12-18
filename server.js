@@ -164,6 +164,21 @@ app.get('/api/apps/deploys', wrap(async (req, res) => {
   res.json(out);
 }));
 
+// URLs of every app in one call (parallel ssh, cached) so the Open button can work without a round trip
+let urlsCache = { at: 0, promise: null };
+app.get('/api/apps/urls', wrap(async (req, res) => {
+  if (Date.now() - urlsCache.at > 30000) {
+    urlsCache = { at: Date.now(), promise: (async () => {
+      const names = lines(await dokku(['apps:list'])).filter((l) => !l.startsWith('====='));
+      const out = {};
+      await Promise.all(names.map(async (n) => { out[n] = uniqueUrls(lines(await dokku(['urls', n]).catch(() => ''))); }));
+      return out;
+    })() };
+    urlsCache.promise.catch(() => { urlsCache.at = 0; });
+  }
+  res.json(await urlsCache.promise);
+}));
+
 app.get('/api/apps/status', wrap(async (req, res) => {
   const reports = await appStatuses();
   const out = {};
