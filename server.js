@@ -44,7 +44,7 @@ function sshArgsFor(args) {
 function dokku(args, input, { timeout = 60000, combine = false } = {}) {
   return new Promise((resolve, reject) => {
     const p = execFile('ssh', sshArgsFor(args), { timeout, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) =>
-      err ? reject(new Error((stderr || err.message).trim())) : resolve(combine ? stdout + stderr : stdout)
+      err ? reject(new Error(err.killed ? `Timed out after ${timeout / 1000}s: ${args.slice(0, 3).join(' ')}` : (stderr.trim() || err.message))) : resolve(combine ? stdout + stderr : stdout)
     );
     p.stdin.on('error', () => {}); // ssh may exit before reading stdin; its exit status reports the failure
     p.stdin.end(input || '');
@@ -252,6 +252,16 @@ app.get('/api/apps/:name/logs', validApp, wrap(async (req, res) => {
   res.type('text/plain').send(await dokku(['logs', req.params.name, '--num', String(num)]));
 }));
 
+// Changing config makes Dokku restart/rebuild the app inside the same command, which can exceed the ssh timeout
+// (or fail when the app's current deploy is broken). Apply with --no-restart, then restart separately with a long timeout.
+async function applyConfig(app, [cmd, ...rest], restart) {
+  await dokku([cmd, '--no-restart', app, ...rest]);
+  if (restart) {
+    try { await dokku(['ps:restart', app], undefined, { timeout: 10 * 60 * 1000 }); }
+    catch (e) { throw new Error(`Saved, but the restart failed: ${e.message}`); }
+  }
+}
+
 app.get('/api/apps/:name/config', validApp, wrap(async (req, res) => {
   res.json(parseReport(await dokku(['config:show', req.params.name])));
 }));
@@ -259,7 +269,7 @@ app.get('/api/apps/:name/config', validApp, wrap(async (req, res) => {
 app.put('/api/apps/:name/config', validApp, wrap(async (req, res) => {
   const { key, value } = req.body;
   if (!ENV_RE.test(String(key))) return res.status(400).json({ error: 'Invalid variable name' });
-  await dokku(['config:set', req.params.name, `${key}=${String(value ?? '')}`]);
+  await applyConfig(req.params.name, ['config:set', `${key}=${String(value ?? '')}`], req.body.restart !== false);
   res.json({ ok: true });
 }));
 
@@ -271,13 +281,13 @@ app.post('/api/apps/:name/config/bulk', validApp, wrap(async (req, res) => {
   const bad = entries.find(([k]) => !ENV_RE.test(k));
   if (bad) return res.status(400).json({ error: `Invalid variable name: ${bad[0]}` });
   const pairs = entries.map(([k, v]) => `${k}=${typeof v === 'object' && v !== null ? JSON.stringify(v) : String(v ?? '')}`);
-  await dokku(['config:set', req.params.name, ...pairs]);
+  await applyConfig(req.params.name, ['config:set', ...pairs], req.body.restart !== false);
   res.json({ ok: true, count: pairs.length });
 }));
 
 app.delete('/api/apps/:name/config/:key', validApp, wrap(async (req, res) => {
   if (!ENV_RE.test(req.params.key)) return res.status(400).json({ error: 'Invalid variable name' });
-  await dokku(['config:unset', req.params.name, req.params.key]);
+  await applyConfig(req.params.name, ['config:unset', req.params.key], req.query.restart !== '0');
   res.status(204).end();
 }));
 

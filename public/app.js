@@ -261,14 +261,17 @@ async function showApp(name) {
   const table = el('table', '');
   for (const [k, v] of Object.entries(config)) {
     const tr = el('tr', ''), kc = el('td', k), vc = el('td', v), ac = el('td', '');
-    ac.append(el('button', 'Unset', { onclick: guard(async () => { await api(`/api/apps/${name}/config/${k}`, { method: 'DELETE' }); refresh(); }) }));
+    ac.append(el('button', 'Unset', { onclick: guard(async () => { await api(`/api/apps/${name}/config/${k}${restartBox.checked ? '' : '?restart=0'}`, { method: 'DELETE' }); refresh(); }) }));
     tr.append(kc, vc, ac); table.append(tr);
   }
   box.append(table);
+  const restartBox = el('input', '', { type: 'checkbox', checked: true });
+  const restartLabel = el('label', '', { className: 'hint' });
+  restartLabel.append(restartBox, ' Restart the app to apply changes');
   const form = el('form', '', { className: 'row' }), ki = el('input', '', { placeholder: 'KEY', required: true }), vi = el('input', '', { placeholder: 'value' });
   form.append(ki, vi, el('button', 'Set variable'));
-  form.onsubmit = guard(async (e) => { e.preventDefault(); await api(`/api/apps/${name}/config`, { method: 'PUT', body: JSON.stringify({ key: ki.value, value: vi.value }) }); refresh(); });
-  box.append(form);
+  form.onsubmit = guard(async (e) => { e.preventDefault(); await api(`/api/apps/${name}/config`, { method: 'PUT', body: JSON.stringify({ key: ki.value, value: vi.value, restart: restartBox.checked }) }); refresh(); });
+  box.append(form, restartLabel);
   box.append(el('h4', 'Bulk import'));
   const bulk = el('textarea', '', { rows: 6, placeholder: '{"KEY": "value", "OTHER": "value"}\n\nor KEY=value lines (.env format)', spellcheck: false, className: 'bulk' });
   const bform = el('form', '');
@@ -277,7 +280,7 @@ async function showApp(name) {
   bform.onsubmit = guard(async (e) => {
     e.preventDefault();
     const vars = parseEnvText(bulk.value);
-    await api(`/api/apps/${name}/config/bulk`, { method: 'POST', body: JSON.stringify({ vars }) });
+    await api(`/api/apps/${name}/config/bulk`, { method: 'POST', body: JSON.stringify({ vars, restart: restartBox.checked }) });
     refresh();
   });
   box.append(bform);
