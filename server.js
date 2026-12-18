@@ -17,7 +17,7 @@ if (!DASHBOARD_PASSWORD || !DOKKU_SSH_TARGET) {
 }
 
 const APP_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
-const SVC_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+const SVC_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
 const ENV_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const KEY_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const PUBKEY_RE = /^(ssh-(rsa|ed25519)|ecdsa-sha2-nistp\d+|sk-[a-z0-9@.-]+) [A-Za-z0-9+/=]+( [^\r\n]*)?$/;
