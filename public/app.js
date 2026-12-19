@@ -611,7 +611,8 @@ const loadKeys = guard(async () => {
 $('appForm').onsubmit = guard(async (e) => { e.preventDefault(); await api('/api/apps', { method: 'POST', body: JSON.stringify({ name: $('appName').value }) }); $('appName').value = ''; loadApps(); });
 $('keyForm').onsubmit = guard(async (e) => { e.preventDefault(); await api('/api/keys', { method: 'POST', body: JSON.stringify({ name: $('keyName').value, key: $('keyValue').value }) }); e.target.reset(); loadKeys(); });
 
-const TABS = ['apps', 'databases', 'keys', 'server'];
+let benchTimer;
+const TABS = ['apps', 'databases', 'keys', 'server', 'benchmark'];
 
 async function showNewApp() {
   const box = $('page'); box.replaceChildren(backButton('apps', 'apps'), el('h3', 'Create app from GitHub'));
@@ -734,6 +735,7 @@ function selectTab(name) {
   for (const p of document.querySelectorAll('.panel')) p.hidden = p.dataset.panel !== name;
   history.replaceState(null, '', `#${name}`);
   if (name === 'server') loadServer();
+  if (name === 'benchmark') loadBenchmark();
 }
 for (const t of document.querySelectorAll('.tab')) t.onclick = () => selectTab(t.dataset.tab);
 
@@ -826,3 +828,56 @@ window.addEventListener('hashchange', route);
 route();
 
 loadApps(); loadKeys(); loadDbs();
+
+// --- Benchmark tab ---
+const fmtRate = (mbps) => mbps >= 1000 ? `${(mbps / 1024).toFixed(2)} GB/s` : `${mbps.toFixed(0)} MB/s`;
+function benchMetrics(r) {
+  const n = r.network || {};
+  return [
+    ['CPU, 1 core (SHA-256)', r.cpuSingle, fmtRate, true],
+    [`CPU, ${r.cores} cores`, r.cpuMulti, fmtRate, true],
+    ['Memory copy', r.memory, fmtRate, true],
+    ['Disk sequential write', r.disk.writeMbps, fmtRate, true],
+    ['Disk sequential read', r.disk.readMbps, fmtRate, true],
+    ['Disk 4K synced writes', r.disk.writeIops, (v) => `${Math.round(v)} IOPS (${r.disk.writeLatencyMs.toFixed(2)} ms)`, true],
+    ['Disk 4K reads', r.disk.readIops, (v) => `${Math.round(v)} IOPS (${r.disk.readLatencyMs.toFixed(2)} ms)`, true],
+    ['Network download', n.downMbps, (v) => `${v.toFixed(0)} Mbit/s`, true],
+    ['Network latency', n.latencyMs, (v) => `${v.toFixed(0)} ms`, false],
+  ];
+}
+async function loadBenchmark() {
+  clearTimeout(benchTimer);
+  const out = $('benchOut'), btn = $('benchRun');
+  const d = await api('/api/benchmark');
+  btn.disabled = !!d.running;
+  btn.textContent = d.running ? 'Running...' : 'Run benchmark';
+  out.replaceChildren();
+  if (d.running) out.append(el('p', `Running: ${d.running.step}... (${Math.round((Date.now() - d.running.startedAt) / 1000)}s)`, { className: 'hint' }));
+  if (d.error) out.append(el('p', `Last run failed: ${d.error}`, { className: 'error' }));
+  if (!d.history.length) { if (!d.running) out.append(el('p', 'No benchmark has been run yet.', { className: 'hint' })); }
+  else {
+    const [latest, prev] = d.history;
+    const dk = latest.disk || {};
+    out.append(el('p', dk.error ? `Disk test failed: ${dk.error}` : `Disk tested at ${dk.dir}${dk.fs ? ` (${dk.fs})` : ''}${dk.direct ? ', direct I/O (page cache bypassed)' : ', cached I/O: this filesystem has no direct I/O, so read speeds may reflect RAM'}.`, { className: 'hint' }));
+    const t = el('table', '', { className: 'deploys' });
+    t.append(el('thead', '')); t.firstChild.append(Object.assign(el('tr', ''), {}));
+    t.firstChild.firstChild.append(el('th', 'Test'), el('th', new Date(latest.at).toLocaleString()), el('th', prev ? `vs ${new Date(prev.at).toLocaleString()}` : ''));
+    const body = el('tbody', '');
+    const pm = prev ? benchMetrics(prev) : [];
+    benchMetrics(latest).forEach(([label, val, fmt, higher], i) => {
+      const tr = el('tr', ''); const pv = pm[i] && pm[i][1];
+      tr.append(el('td', label), el('td', val == null ? (latest.network && latest.network.error && label.startsWith('Network') ? `unavailable (${latest.network.error})` : 'n/a') : fmt(val)));
+      const cmp = el('td', '');
+      if (val != null && pv) {
+        const pct = (val - pv) / pv * 100;
+        const better = higher ? pct >= 0 : pct <= 0;
+        if (Math.abs(pct) >= 1) cmp.append(el('span', `${pct > 0 ? '+' : ''}${pct.toFixed(0)}%`, { className: `badge ${better ? 'ok' : 'warn'}` }));
+        else cmp.append('same');
+      }
+      tr.append(cmp); body.append(tr);
+    });
+    t.append(body); out.append(t);
+  }
+  if (d.running) benchTimer = setTimeout(() => { if (!$('benchmark-section').hidden) loadBenchmark().catch(() => {}); }, 1500);
+}
+$('benchRun').onclick = guard(async () => { await post('/api/benchmark'); await loadBenchmark(); });

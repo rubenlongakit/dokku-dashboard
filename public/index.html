@@ -13,6 +13,7 @@
   <button class="tab" role="tab" data-tab="databases">Databases</button>
   <button class="tab" role="tab" data-tab="keys">SSH keys</button>
   <button class="tab" role="tab" data-tab="server">Server</button>
+  <button class="tab" role="tab" data-tab="benchmark">Benchmark</button>
 </div>
 <p id="err" class="alert" hidden></p>
 
@@ -30,6 +31,12 @@
     <form id="dbForm" class="inline"><input id="dbName" placeholder="new-db-name" required><button class="primary">Create database</button></form>
   </div>
   <div id="dbs" class="db-grid"></div>
+</section>
+
+<section class="card panel" id="benchmark-section" data-panel="benchmark">
+  <div class="card-head"><h2>Benchmark</h2><button class="primary" id="benchRun">Run benchmark</button></div>
+  <p class="hint">Measures CPU, memory, disk and network speed of the server running the dashboard (about 30 seconds). Results are saved so you can compare runs, for example after upgrading the server. Running it uses the server's resources, so avoid it during a deploy.</p>
+  <div id="benchOut"></div>
 </section>
 
 <section class="card panel" id="server-section" data-panel="server">
