@@ -144,9 +144,22 @@ const appStatuses = () => {
 // Durations of deploys started from the dashboard (from-github, auto deploy); direct `git push` deploys aren't timed
 const DEPLOYS_FILE = path.join(path.dirname(DATA_FILE), 'deploys.json');
 const loadDeploys = () => { try { return JSON.parse(fs.readFileSync(DEPLOYS_FILE, 'utf8')); } catch { return {}; } };
-function recordDeploy(name, startedAt, ok) {
+// A dashboard-started deploy: output is kept in memory while it runs (for the live view) and the last 10 runs per app are persisted with their log tail
+const deployRuns = new Map();
+const MAX_LIVE_LOG = 500000, HISTORY_LEN = 10, HISTORY_LOG = 20000;
+function beginRun(name, trigger) {
+  const run = { id: Date.now(), name, trigger, startedAt: Date.now(), log: '' };
+  deployRuns.set(name, run);
+  return run;
+}
+const runWrite = (run, t) => { if (run.log.length < MAX_LIVE_LOG) run.log += t; };
+function endRun(run, ok, error) {
+  deployRuns.delete(run.name);
   const data = loadDeploys();
-  data[name] = { ...data[name], finished: Math.floor(Date.now() / 1000), ms: Date.now() - startedAt, ok };
+  const ms = Date.now() - run.startedAt;
+  const entry = { id: run.id, at: new Date(run.startedAt).toISOString(), ms, ok, trigger: run.trigger, log: run.log.slice(-HISTORY_LOG) };
+  if (error) entry.error = String(error).slice(-600);
+  data[run.name] = { ...data[run.name], finished: Math.floor(Date.now() / 1000), ms, ok, history: [entry, ...(data[run.name] || {}).history || []].slice(0, HISTORY_LEN) };
   fs.writeFileSync(DEPLOYS_FILE, JSON.stringify(data, null, 2), { mode: 0o600 });
 }
 
@@ -177,8 +190,29 @@ app.get('/api/apps/deploys', wrap(async (req, res) => {
   }
   const recorded = loadDeploys(), out = {};
   for (const [n, t] of Object.entries(await deployCache.promise)) out[n] = { started: t };
-  for (const [n, r] of Object.entries(recorded)) out[n] = { ...out[n], ...r };
+  for (const [n, r] of Object.entries(recorded)) { const { history, ...rest } = r; out[n] = { ...out[n], ...rest }; }
   res.json(out);
+}));
+
+const validApp = (req, res, next) =>
+  APP_RE.test(req.params.name) ? next() : res.status(400).json({ error: 'Invalid app name' });
+
+// Live log + history for one app's Manage page. `run`/`since` let the client fetch only new output of the current run.
+app.get('/api/apps/:name/deployments', validApp, wrap(async (req, res) => {
+  const name = req.params.name, cur = deployRuns.get(name);
+  const history = ((loadDeploys()[name] || {}).history || []).map(({ log, ...h }) => h);
+  const out = { history, running: !!cur };
+  if (cur) {
+    const since = Number(req.query.run) === cur.id ? Math.max(0, Number(req.query.since) || 0) : 0;
+    Object.assign(out, { run: cur.id, trigger: cur.trigger, startedAt: cur.startedAt, text: cur.log.slice(since), next: cur.log.length });
+  }
+  res.json(out);
+}));
+
+app.get('/api/apps/:name/deployments/:id/log', validApp, wrap(async (req, res) => {
+  const h = ((loadDeploys()[req.params.name] || {}).history || []).find((x) => String(x.id) === req.params.id);
+  if (!h) return res.status(404).json({ error: 'Deployment not found' });
+  res.type('text/plain').send(h.log || '');
 }));
 
 // URLs of every app from two dokku calls in total (not one per app), cached, so the Open button needs no round trip.
@@ -237,21 +271,7 @@ app.delete('/api/apps/:name', wrap(async (req, res) => {
   res.status(204).end();
 }));
 
-app.get('/api/apps/:name/instructions', (req, res) => {
-  const n = req.params.name;
-  if (!APP_RE.test(n)) return res.status(400).json({ error: 'Invalid app name' });
-  res.json({
-    steps: [
-      { title: 'Add the dokku remote', cmd: `git remote add dokku dokku@${DOKKU_HOST}:${n}` },
-      { title: 'Push to deploy', cmd: 'git push dokku main' },
-      { title: 'GitHub Actions deploy', cmd: `uses: dokku/github-action@master\nwith:\n  git_remote_url: ssh://dokku@${DOKKU_HOST}/${n}\n  ssh_private_key: \${{ secrets.DOKKU_SSH_PRIVATE_KEY }}` },
-    ],
-  });
-});
-
 // --- App details, lifecycle, config ---
-const validApp = (req, res, next) =>
-  APP_RE.test(req.params.name) ? next() : res.status(400).json({ error: 'Invalid app name' });
 
 // Parses "Key:   value" report lines into an object
 const parseReport = (out) => {
@@ -703,10 +723,11 @@ app.post('/api/apps/from-github', wrap(async (req, res) => {
     if (info.private) await dokku(['git:auth', 'github.com', info.owner.login, GITHUB_TOKEN]);
     step(`Deploying ${info.full_name}@${branch}`);
     building.add(name);
-    const t0 = Date.now();
-    try { await dokkuStream(['git:sync', '--build', name, `https://github.com/${info.full_name}.git`, branch], write); }
-    catch (e) { recordDeploy(name, t0, false); throw e; }
-    recordDeploy(name, t0, true);
+    const run = beginRun(name, 'create');
+    const both = (t) => { runWrite(run, t); write(t); };
+    try { await dokkuStream(['git:sync', '--build', name, `https://github.com/${info.full_name}.git`, branch], both); }
+    catch (e) { endRun(run, false, e.message); throw e; }
+    endRun(run, true);
     if (req.body.autoDeploy) {
       const data = loadAuto();
       data[name] = { repo: info.full_name, branch, private: !!info.private, last: { at: new Date().toISOString(), ok: true }, webhook: await ensureWebhook(info.full_name) };
@@ -728,30 +749,30 @@ const saveAuto = (data) => fs.writeFileSync(DATA_FILE, JSON.stringify(data, null
 const running = new Set();
 const rerun = new Set();
 
-async function deployApp(name) {
+async function deployApp(name, trigger = 'push') {
   const cfg = loadAuto()[name];
   if (!cfg) return;
   const result = { at: new Date().toISOString() };
-  const t0 = Date.now();
+  const run = beginRun(name, trigger);
   try {
     if (cfg.private && GITHUB_TOKEN) await dokku(['git:auth', 'github.com', cfg.repo.split('/')[0], GITHUB_TOKEN]);
-    await dokku(['git:sync', '--build', name, `https://github.com/${cfg.repo}.git`, cfg.branch], '', { timeout: 20 * 60 * 1000, combine: true });
+    await dokkuStream(['git:sync', '--build', name, `https://github.com/${cfg.repo}.git`, cfg.branch], (t) => runWrite(run, t));
     result.ok = true;
   } catch (e) {
     result.ok = false; result.error = e.message.slice(-600);
   }
-  recordDeploy(name, t0, result.ok);
+  endRun(run, result.ok, result.error);
   const data = loadAuto();
   if (data[name]) { data[name].last = result; saveAuto(data); }
 }
 
 // One deploy per app at a time; pushes arriving during a deploy trigger a single follow-up deploy
-function queueDeploy(name) {
+function queueDeploy(name, trigger = 'push') {
   if (running.has(name)) return rerun.add(name);
   running.add(name);
-  deployApp(name).catch((e) => console.error(e)).finally(() => {
+  deployApp(name, trigger).catch((e) => console.error(e)).finally(() => {
     running.delete(name);
-    if (rerun.delete(name)) queueDeploy(name);
+    if (rerun.delete(name)) queueDeploy(name, trigger);
   });
 }
 
@@ -787,37 +808,39 @@ app.delete('/api/apps/:name/autodeploy', wrap(async (req, res) => {
 
 app.post('/api/apps/:name/autodeploy/run', wrap(async (req, res) => {
   if (!loadAuto()[req.params.name]) return res.status(404).json({ error: 'Auto deploy is not set up for this app' });
-  queueDeploy(req.params.name);
+  queueDeploy(req.params.name, 'manual');
   res.status(202).json({ ok: true });
 }));
 
-// Re-runs the deploy of an app that already exists (e.g. its first build failed), streaming the build output
+// Re-runs the deploy of an app that already exists (e.g. its first build failed). Streams the build output,
+// or with ?background=1 just starts it; the Manage page follows it through /deployments.
 app.post('/api/apps/:name/redeploy', validApp, wrap(async (req, res) => {
   const name = req.params.name;
   const src = sourceOf(name);
   if (!src) return res.status(404).json({ error: 'The GitHub repository for this app is unknown. Enable auto deploy with owner/repo first.' });
   if (!GITHUB_TOKEN && src.private) return res.status(400).json({ error: 'GITHUB_TOKEN is not configured on the server' });
   if (building.has(name) || running.has(name)) return res.status(409).json({ error: 'A deploy is already running for this app' });
-  res.set({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
-  res.flushHeaders();
-  const write = (t) => { if (!res.writableEnded && !res.destroyed) res.write(t); };
+  const background = req.query.background === '1';
+  const write = (t) => { if (!background && !res.writableEnded && !res.destroyed) res.write(t); };
+  if (background) res.status(202).json({ ok: true });
+  else { res.set({ 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' }); res.flushHeaders(); }
   const result = { at: new Date().toISOString() };
-  const t0 = Date.now();
   building.add(name);
+  const run = beginRun(name, 'redeploy');
+  const both = (t) => { runWrite(run, t); write(t); };
   try {
     if (src.private) await dokku(['git:auth', 'github.com', src.repo.split('/')[0], GITHUB_TOKEN]);
-    write(`\n-----> Deploying ${src.repo}@${src.branch}\n`);
-    await dokkuStream(['git:sync', '--build', name, `https://github.com/${src.repo}.git`, src.branch], write);
+    both(`\n-----> Deploying ${src.repo}@${src.branch}\n`);
+    await dokkuStream(['git:sync', '--build', name, `https://github.com/${src.repo}.git`, src.branch], both);
     result.ok = true;
   } catch (e) {
     result.ok = false; result.error = e.message.slice(-600);
   }
   building.delete(name);
-  recordDeploy(name, t0, result.ok);
+  endRun(run, result.ok, result.error);
   const data = loadAuto();
   if (data[name]) { data[name].last = result; saveAuto(data); }
-  write(`\n::RESULT::${JSON.stringify(result)}\n`);
-  res.end();
+  if (!background) { write(`\n::RESULT::${JSON.stringify(result)}\n`); res.end(); }
 }));
 
 // --- Database migrations: run the app's own migration command in a one-off container (dokku run) ---
