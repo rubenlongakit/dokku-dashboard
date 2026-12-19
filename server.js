@@ -373,6 +373,34 @@ app.put('/api/apps/:name/config', validApp, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// --- Deploy speed: zero-downtime check timings and skipping ---
+const CHECK_VARS = { wait: 'DOKKU_CHECKS_WAIT', timeout: 'DOKKU_CHECKS_TIMEOUT', attempts: 'DOKKU_CHECKS_ATTEMPTS' };
+
+app.get('/api/apps/:name/speed', validApp, wrap(async (req, res) => {
+  const n = req.params.name;
+  const [cfg, rep] = await Promise.all([dokku(['config:show', n]), dokku(['checks:report', n]).catch(() => '')]);
+  const c = parseReport(cfg);
+  const disabled = (parseReport(rep)['checks-disabled-list'] || 'none').trim();
+  const out = { skip: disabled !== 'none' && disabled !== '' };
+  for (const [k, v] of Object.entries(CHECK_VARS)) out[k] = c[v] || '';
+  res.json(out);
+}));
+
+app.put('/api/apps/:name/speed', validApp, wrap(async (req, res) => {
+  const n = req.params.name;
+  const pairs = []; const unset = [];
+  for (const [k, v] of Object.entries(CHECK_VARS)) {
+    const val = String(req.body[k] ?? '').trim();
+    if (!val) { unset.push(v); continue; }
+    if (!/^\d{1,4}$/.test(val) || (k !== 'attempts' && Number(val) < 1)) return res.status(400).json({ error: `${k} must be a whole number of at least 1` });
+    pairs.push(`${v}=${val}`);
+  }
+  if (pairs.length) await dokku(['config:set', '--no-restart', n, ...pairs]);
+  if (unset.length) await dokku(['config:unset', '--no-restart', n, ...unset]);
+  await dokku([req.body.skip ? 'checks:disable' : 'checks:enable', n]);
+  res.json({ ok: true });
+}));
+
 app.post('/api/apps/:name/config/bulk', validApp, wrap(async (req, res) => {
   const vars = req.body.vars;
   if (!vars || typeof vars !== 'object' || Array.isArray(vars)) return res.status(400).json({ error: 'Expected an object of variables' });

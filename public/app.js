@@ -238,6 +238,27 @@ async function showApp(name) {
   }
   page.append(head, subtabs, ...PANELS.map(([id]) => panels[id]));
 
+  const sp = await api(`/api/apps/${name}/speed`);
+  box = card('deploy', 'Deploy speed');
+  box.append(el('p', 'After the new container starts, Dokku waits and checks it before switching traffic. Lower values make deploys faster; skipping the checks is fastest but a broken release goes live. Applies from the next deploy.', { className: 'hint' }));
+  const sform = el('form', '', { className: 'row' });
+  const sf = {};
+  for (const [k, label, ph] of [['wait', 'Wait (s)', '5'], ['timeout', 'Timeout (s)', '30'], ['attempts', 'Attempts', '5']]) {
+    sf[k] = el('input', '', { type: 'number', min: k === 'attempts' ? 0 : 1, placeholder: ph, value: sp[k] || '', title: label, 'aria-label': label });
+    sform.append(el('label', label + ' '), sf[k]);
+  }
+  const sstat = el('p', '', { className: 'hint' });
+  const skip = el('input', '', { type: 'checkbox', checked: sp.skip });
+  const skl = el('label', ' Skip checks'); skl.prepend(skip);
+  const fast = el('button', 'Fast preset', { type: 'button', onclick: () => { sf.wait.value = 3; sf.timeout.value = 10; sf.attempts.value = 3; } });
+  sform.append(skl, fast, el('button', 'Save', { className: 'primary', type: 'submit' }));
+  sform.onsubmit = guard(async (e) => {
+    e.preventDefault();
+    await api(`/api/apps/${name}/speed`, { method: 'PUT', body: JSON.stringify({ wait: sf.wait.value, timeout: sf.timeout.value, attempts: sf.attempts.value, skip: skip.checked }) });
+    sstat.textContent = 'Saved. Applies from the next deploy.';
+  });
+  box.append(sform, sstat);
+
   const ad = await api(`/api/apps/${name}/autodeploy`);
   const mig = await api(`/api/apps/${name}/migration`);
   box = card('deploy', 'Database migration');
