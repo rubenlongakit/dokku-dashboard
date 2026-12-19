@@ -388,6 +388,37 @@ async function dokkuVersion() {
   return versionCache.value;
 }
 
+// Rarely-changing host details, cached for 10 minutes
+let infoCache = { at: 0, value: null };
+async function serverInfo() {
+  if (infoCache.value && Date.now() - infoCache.at < 10 * 60 * 1000) return infoCache.value;
+  const [dfOut, memOut, osRel, dockerV, dokkuPlugins, appsOut] = await Promise.all([
+    run('df', ['-kP', '-x', 'tmpfs', '-x', 'devtmpfs', '-x', 'overlay', '-x', 'squashfs']),
+    fs.promises.readFile('/proc/meminfo', 'utf8').catch(() => ''),
+    fs.promises.readFile('/etc/os-release', 'utf8').catch(() => ''),
+    run('docker', ['version', '--format', '{{.Server.Version}}']),
+    dokku(['plugin:list']).catch(() => ''),
+    dokku(['apps:list']).catch(() => ''),
+  ]);
+  const kv = (t) => Object.fromEntries(t.split('\n').map((l) => l.match(/^([A-Za-z_]+)[=:]\s*"?(.*?)"?$/)).filter(Boolean).map((m) => [m[1], m[2]]));
+  const mem = kv(memOut), rel = kv(osRel);
+  const kb = (k) => (mem[k] ? parseInt(mem[k], 10) * 1024 : 0);
+  const cpus = os.cpus();
+  const disks = dfOut.trim().split('\n').slice(1).map((l) => l.split(/\s+/)).filter((d, i, all) => d.length >= 6 && d[5].startsWith('/') && !d[5].startsWith('/etc/') && all.findIndex((x) => x[0] === d[0]) === i)
+    .map((d) => ({ device: d[0], mount: d[5], total: Number(d[1]) * 1024, used: Number(d[2]) * 1024 }));
+  const network = Object.entries(os.networkInterfaces()).flatMap(([name, list]) => list.filter((i) => !i.internal).map((i) => ({ name, address: i.address, family: i.family })));
+  const plugins = lines(dokkuPlugins).map((l) => l.split(/\s+/)).filter((p) => /^[a-z0-9-]+$/.test(p[0]) && /^\d/.test(p[1] || '')).map((p) => `${p[0]} ${p[1]}`);
+  infoCache = { at: Date.now(), value: {
+    hostname: os.hostname(), os: rel.PRETTY_NAME || `${os.type()} ${os.release()}`, kernel: os.release(), arch: os.arch(),
+    cpuModel: cpus[0] ? cpus[0].model.trim() : '', cores: cpus.length, memoryTotal: kb('MemTotal') || os.totalmem(),
+    swap: { total: kb('SwapTotal'), used: kb('SwapTotal') - kb('SwapFree') }, disks, network,
+    docker: dockerV.trim(), dokku: (await dokkuVersion()).trim().replace(/^dokku version\s*/i, ''), plugins,
+    appCount: lines(appsOut).filter((l) => !l.startsWith('=====>')).length, nodeVersion: process.version,
+  } };
+  return infoCache.value;
+}
+app.get('/api/server/info', wrap(async (req, res) => res.json(await serverInfo())));
+
 app.get('/api/server/status', wrap(async (req, res) => {
   const [dfOut, version] = await Promise.all([run('df', ['-kP', '/']), dokkuVersion()]);
   const d = dfOut.trim().split('\n')[1]?.split(/\s+/);
