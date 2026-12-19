@@ -55,8 +55,11 @@ async function disk(dir) {
   const small = `${file}.small`;
   // Each test tries direct I/O first and falls back to cached I/O on its own, so one
   // unsupported flag does not fail the rest. A failing test records its error instead.
-  const attempt = async (key, direct, buffered) => {
+  // Without direct reads, dropping the page cache (needs root) still makes the read hit the disk
+  const dropCaches = async () => { try { await sh('sync', []); fs.writeFileSync('/proc/sys/vm/drop_caches', '3'); out.cachesDropped = true; return true; } catch { return false; } };
+  const attempt = async (key, direct, buffered, isRead) => {
     try { return { sec: await timed(() => dd(direct)), direct: true }; } catch (e1) {
+      if (isRead) await dropCaches();
       try { return { sec: await timed(() => dd(buffered)), direct: false }; } catch (e2) { out.errors = { ...out.errors, [key]: e2.message }; return null; }
     }
   };
@@ -66,15 +69,15 @@ async function disk(dir) {
     if (w) { out.writeMbps = SIZE / w.sec; out.writeDirect = w.direct; }
     if (w) {
       const rd = (f) => [`if=${file}`, 'of=/dev/null', 'bs=1M', ...f];
-      const r = await attempt('read', rd(['iflag=direct']), rd([]));
+      const r = await attempt('read', rd(['iflag=direct']), rd([]), true);
       if (r) { out.readMbps = SIZE / r.sec; out.readDirect = r.direct; }
     }
     const sw = (f) => ['if=/dev/zero', `of=${small}`, 'bs=4k', `count=${N}`, f];
     const ws = await attempt('write4k', sw('oflag=direct,dsync'), sw('oflag=dsync'));
-    if (ws) { out.writeIops = N / ws.sec; out.writeLatencyMs = ws.sec / N * 1000; }
+    if (ws) { out.writeIops = N / ws.sec; out.writeLatencyMs = ws.sec / N * 1000; out.write4kDirect = ws.direct; }
     if (ws) {
       const sr = (f) => [`if=${small}`, 'of=/dev/null', 'bs=4k', ...f];
-      const rs = await attempt('read4k', sr(['iflag=direct']), sr([]));
+      const rs = await attempt('read4k', sr(['iflag=direct']), sr([]), true);
       if (rs) { out.readIops = N / rs.sec; out.readLatencyMs = rs.sec / N * 1000; out.read4kDirect = rs.direct; }
     }
     if (out.errors && out.writeMbps == null && out.writeIops == null) out.error = Object.values(out.errors)[0];
