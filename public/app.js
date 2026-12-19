@@ -858,7 +858,9 @@ async function loadBenchmark() {
   else {
     const [latest, prev] = d.history;
     const dk = latest.disk || {};
-    out.append(el('p', dk.error ? `Disk test failed: ${dk.error}` : `Disk tested at ${dk.dir}${dk.fs ? ` (${dk.fs})` : ''}${dk.direct ? ', direct I/O (page cache bypassed)' : ', cached I/O: this filesystem has no direct I/O, so read speeds may reflect RAM'}.`, { className: 'hint' }));
+    const cached = ['writeDirect', 'readDirect', 'read4kDirect'].some((k) => dk[k] === false);
+    const errs = Object.entries(dk.errors || {}).map(([k, v]) => `${k}: ${v}`).join('; ');
+    out.append(el('p', dk.error ? `Disk test failed: ${dk.error}` : `Disk tested at ${dk.dir}${dk.fs ? ` (${dk.fs})` : ''}${cached ? '. Direct I/O is not supported here for some tests, so they used cached I/O and read speeds may reflect RAM' : ', direct I/O (page cache bypassed)'}.${errs ? ` Failed: ${errs}` : ''}`, { className: 'hint' }));
     const t = el('table', '', { className: 'deploys' });
     t.append(el('thead', '')); t.firstChild.append(Object.assign(el('tr', ''), {}));
     t.firstChild.firstChild.append(el('th', 'Test'), el('th', new Date(latest.at).toLocaleString()), el('th', prev ? `vs ${new Date(prev.at).toLocaleString()}` : ''));

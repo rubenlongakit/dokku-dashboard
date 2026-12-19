@@ -52,23 +52,33 @@ async function disk(dir) {
   try { out.fs = (await sh('df', ['-PT', dir])).trim().split('\n')[1].split(/\s+/).slice(0, 2).join(' on '); } catch {}
   const SIZE = 512, N = 400;
   const dd = (args) => sh('dd', ['status=none', ...args]);
+  const small = `${file}.small`;
+  // Each test tries direct I/O first and falls back to cached I/O on its own, so one
+  // unsupported flag does not fail the rest. A failing test records its error instead.
+  const attempt = async (key, direct, buffered) => {
+    try { return { sec: await timed(() => dd(direct)), direct: true }; } catch (e1) {
+      try { return { sec: await timed(() => dd(buffered)), direct: false }; } catch (e2) { out.errors = { ...out.errors, [key]: e2.message }; return null; }
+    }
+  };
   try {
-    let direct = true;
-    const flags = (f) => (direct ? [`${f}=direct`] : []);
-    const seqWrite = () => dd(['if=/dev/zero', `of=${file}`, 'bs=1M', `count=${SIZE}`, ...flags('oflag'), 'conv=fsync']);
-    let sec;
-    try { sec = await timed(seqWrite); } catch { direct = false; sec = await timed(seqWrite); }
-    out.direct = direct;
-    out.writeMbps = SIZE / sec;
-    out.readMbps = SIZE / await timed(() => dd([`if=${file}`, 'of=/dev/null', 'bs=1M', ...flags('iflag')]));
-    // 4K I/O shows how responsive the disk is, which is what databases feel
-    const small = `${file}.small`;
-    const ws = await timed(() => dd(['if=/dev/zero', `of=${small}`, 'bs=4k', `count=${N}`, direct ? 'oflag=direct,dsync' : 'oflag=dsync']));
-    out.writeIops = N / ws; out.writeLatencyMs = ws / N * 1000;
-    const rs = await timed(() => dd([`if=${small}`, 'of=/dev/null', 'bs=4k', ...flags('iflag')]));
-    out.readIops = N / rs; out.readLatencyMs = rs / N * 1000;
-    fs.rmSync(small, { force: true });
-  } catch (e) { out.error = e.message; } finally { fs.rmSync(file, { force: true }); fs.rmSync(`${file}.small`, { force: true }); }
+    const seq = (f) => ['if=/dev/zero', `of=${file}`, 'bs=1M', `count=${SIZE}`, ...f, 'conv=fsync'];
+    const w = await attempt('write', seq(['oflag=direct']), seq([]));
+    if (w) { out.writeMbps = SIZE / w.sec; out.writeDirect = w.direct; }
+    if (w) {
+      const rd = (f) => [`if=${file}`, 'of=/dev/null', 'bs=1M', ...f];
+      const r = await attempt('read', rd(['iflag=direct']), rd([]));
+      if (r) { out.readMbps = SIZE / r.sec; out.readDirect = r.direct; }
+    }
+    const sw = (f) => ['if=/dev/zero', `of=${small}`, 'bs=4k', `count=${N}`, f];
+    const ws = await attempt('write4k', sw('oflag=direct,dsync'), sw('oflag=dsync'));
+    if (ws) { out.writeIops = N / ws.sec; out.writeLatencyMs = ws.sec / N * 1000; }
+    if (ws) {
+      const sr = (f) => [`if=${small}`, 'of=/dev/null', 'bs=4k', ...f];
+      const rs = await attempt('read4k', sr(['iflag=direct']), sr([]));
+      if (rs) { out.readIops = N / rs.sec; out.readLatencyMs = rs.sec / N * 1000; out.read4kDirect = rs.direct; }
+    }
+    if (out.errors && out.writeMbps == null && out.writeIops == null) out.error = Object.values(out.errors)[0];
+  } finally { fs.rmSync(file, { force: true }); fs.rmSync(small, { force: true }); }
   return out;
 }
 
