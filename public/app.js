@@ -858,13 +858,14 @@ async function loadBenchmark() {
   else {
     const [latest, prev] = d.history;
     const dk = latest.disk || {};
-    const readCached = dk.readDirect === false || dk.read4kDirect === false;
+    const readCached = (dk.readDirect === false || dk.read4kDirect === false) && !dk.cachesDropped;
     const writeCached = dk.writeDirect === false || dk.writeIops != null && dk.write4kDirect === false;
     const errs = Object.entries(dk.errors || {}).map(([k, v]) => `${k}: ${v}`).join('; ');
     const notes = [];
     if (readCached) notes.push('Direct reads are not supported here, so read speeds may reflect RAM cache');
     if (writeCached) notes.push('Direct writes are not supported by this dd (e.g. the Rust uutils dd on newer Ubuntu) or filesystem, so writes were flushed with fsync instead, which still measures the disk');
-    if (!readCached && !writeCached) notes.push('direct I/O, page cache bypassed');
+    if (dk.cachesDropped && (dk.readDirect === false || dk.read4kDirect === false)) notes.push('Direct reads are not supported by this dd, so the page cache was dropped before reading to measure the disk');
+    if (!readCached && !writeCached && !dk.cachesDropped) notes.push('direct I/O, page cache bypassed');
     out.append(el('p', dk.error ? `Disk test failed: ${dk.error}` : `Disk tested at ${dk.dir}${dk.fs ? ` (${dk.fs})` : ''}: ${notes.join('. ')}.${errs ? ` Failed: ${errs}` : ''}`, { className: 'hint' }));
     const t = el('table', '', { className: 'deploys' });
     t.append(el('thead', '')); t.firstChild.append(Object.assign(el('tr', ''), {}));
