@@ -674,14 +674,27 @@ async function loadServerDetails() {
   if (!box) return;
   const s = await api('/api/server/info');
   box.replaceChildren(el('h4', 'System details'));
-  const rows = [['Hostname', s.hostname], ['OS', s.os], ['Kernel', `${s.kernel} (${s.arch})`], ['CPU', `${s.cpuModel} x ${s.cores}`],
-    ['Memory', fmtBytes(s.memoryTotal)], ['Swap', s.swap.total ? `${fmtBytes(s.swap.used)} used of ${fmtBytes(s.swap.total)}` : 'none'],
-    ['Docker', s.docker || 'unknown'], ['Dokku', s.dokku || 'unknown'], ['Apps', String(s.appCount)], ['Dashboard runtime', `Node ${s.nodeVersion}`],
-    ...s.network.map((n) => [`Network ${n.name}`, n.address]), ...s.disks.map((d) => [`Disk ${d.mount}`, `${fmtBytes(d.used)} of ${fmtBytes(d.total)} (${d.device})`]),
-    ['Dokku plugins', s.plugins.join(', ') || 'none']];
-  const table = el('table', '');
-  for (const [k, v] of rows) { const tr = el('tr', ''); tr.append(el('td', k), el('td', v)); table.append(tr); }
-  box.append(table);
+  const groups = [
+    ['System', [['Hostname', s.hostname], ['OS', s.os], ['Kernel', `${s.kernel} (${s.arch})`], ['CPU', `${s.cpuModel} (${s.cores} cores)`],
+      ['Memory', fmtBytes(s.memoryTotal)], ['Swap', s.swap.total ? `${fmtBytes(s.swap.used)} used of ${fmtBytes(s.swap.total)}` : 'none']]],
+    ['Software', [['Dokku', s.dokku || 'unknown'], ['Docker', s.docker || 'unknown'], ['Apps', String(s.appCount)], ['Dashboard runtime', `Node ${s.nodeVersion}`]]],
+    ['Network', s.network.map((n) => [n.name, n.address])],
+    ['Storage', s.disks.map((d) => [d.mount, `${fmtBytes(d.used)} of ${fmtBytes(d.total)} used (${d.device})`])],
+  ];
+  const grid = el('div', '', { className: 'details' });
+  for (const [title, rows] of groups) {
+    if (!rows.length) continue;
+    const g = el('div', '', { className: 'detail-group' });
+    g.append(el('h5', title));
+    for (const [k, v] of rows) { const r = el('div', '', { className: 'kv' }); r.append(el('span', k, { className: 'hint' }), el('span', v)); g.append(r); }
+    grid.append(g);
+  }
+  box.append(grid);
+  if (s.plugins.length) {
+    const chips = el('div', '', { className: 'chips' });
+    for (const p of s.plugins) chips.append(el('span', p, { className: 'chip' }));
+    box.append(el('h5', 'Dokku plugins'), chips);
+  }
 }
 
 async function loadServer() {
