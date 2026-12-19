@@ -71,7 +71,7 @@ async function disk(dir) {
     }
     const sw = (f) => ['if=/dev/zero', `of=${small}`, 'bs=4k', `count=${N}`, f];
     const ws = await attempt('write4k', sw('oflag=direct,dsync'), sw('oflag=dsync'));
-    if (ws) { out.writeIops = N / ws.sec; out.writeLatencyMs = ws.sec / N * 1000; }
+    if (ws) { out.writeIops = N / ws.sec; out.writeLatencyMs = ws.sec / N * 1000; out.write4kDirect = ws.direct; }
     if (ws) {
       const sr = (f) => [`if=${small}`, 'of=/dev/null', 'bs=4k', ...f];
       const rs = await attempt('read4k', sr(['iflag=direct']), sr([]));
