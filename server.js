@@ -478,6 +478,28 @@ app.get('/api/server/status', wrap(async (req, res) => {
   });
 }));
 
+// --- Benchmark: runs on the dashboard host, one run at a time; last 10 results are kept ---
+const BENCH_FILE = path.join(path.dirname(DATA_FILE), 'benchmarks.json');
+const loadBench = () => { try { return JSON.parse(fs.readFileSync(BENCH_FILE, 'utf8')); } catch { return []; } };
+let benchRun = null;
+// test where the apps live (real disk), not /tmp which may be RAM-backed
+const benchDir = () => { for (const d of ['/var/lib/dokku', path.dirname(DATA_FILE)]) { try { fs.accessSync(d, fs.constants.W_OK); return d; } catch {} } return os.tmpdir(); };
+
+app.get('/api/benchmark', wrap(async (req, res) => {
+  res.json({ running: benchRun ? { step: benchRun.step, startedAt: benchRun.startedAt } : null, error: benchRun ? null : lastBenchError, history: loadBench() });
+}));
+
+let lastBenchError = null;
+app.post('/api/benchmark', wrap(async (req, res) => {
+  if (benchRun) return res.status(409).json({ error: 'A benchmark is already running' });
+  benchRun = { step: 'Starting', startedAt: Date.now() }; lastBenchError = null;
+  require('./benchmark').runAll(benchDir(), (step) => { benchRun.step = step; })
+    .then((r) => fs.writeFileSync(BENCH_FILE, JSON.stringify([r, ...loadBench()].slice(0, 10))))
+    .catch((e) => { lastBenchError = e.message; })
+    .finally(() => { benchRun = null; });
+  res.status(202).json({ ok: true });
+}));
+
 // --- PostgreSQL (dokku-postgres plugin) ---
 const validSvc = (req, res, next) =>
   SVC_RE.test(req.params.svc) ? next() : res.status(400).json({ error: 'Invalid service name' });
