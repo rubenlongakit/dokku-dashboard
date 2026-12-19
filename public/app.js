@@ -201,8 +201,8 @@ function envFromExample(text, { hasDb }) {
 let appTab = 'overview', currentApp = '';
 async function showApp(name) {
   if (name !== currentApp) { currentApp = name; appTab = 'overview'; }
-  const [info, config, { steps }, domains, le] = await Promise.all([
-    api(`/api/apps/${name}/info`), api(`/api/apps/${name}/config`), api(`/api/apps/${name}/instructions`),
+  const [info, config, domains, le] = await Promise.all([
+    api(`/api/apps/${name}/info`), api(`/api/apps/${name}/config`),
     api(`/api/apps/${name}/domains`), api(`/api/apps/${name}/letsencrypt`).catch((e) => ({ unavailable: e.message }))]);
   urlCache.set(name, info.urls);
   const page = $('page');
@@ -240,17 +240,6 @@ async function showApp(name) {
 
   const ad = await api(`/api/apps/${name}/autodeploy`);
   const mig = await api(`/api/apps/${name}/migration`);
-  if (ad.source) {
-    box = card('deploy', 'Deploy');
-    const rlog = el('pre', '', { className: 'log', hidden: true });
-    box.append(el('p', `Source: ${ad.source.repo} (${ad.source.branch})`, { className: 'hint' }),
-      el('button', info.report.Deployed === 'false' ? 'Redeploy (retry failed deploy)' : 'Redeploy', { className: 'primary', onclick: guard(async () => {
-        const result = await runRedeploy(name, rlog);
-        if (!result.ok) throw new Error(result.error);
-        refresh();
-      }) }), rlog);
-  }
-
   box = card('deploy', 'Database migration');
   const mform = el('form', '', { className: 'row' });
   const mcmd = el('input', '', { placeholder: 'npm run migrate:prod', value: mig.command || '', required: true, size: 40 });
@@ -373,9 +362,78 @@ async function showApp(name) {
   tile('Auto deploy', ad.config ? el('strong', `${ad.config.branch}`) : el('strong', 'off'));
   tile('Env variables', el('strong', String(Object.keys(config).length)));
   panels.overview.prepend(summary);
-  box = card('overview', 'Deploy instructions');
-  for (const s of steps) box.append(el('p', s.title), el('pre', s.cmd));
+  deploymentsCard(card('overview', 'Deployments'), name, ad.source, info.report.Deployed === 'false', refresh);
 }
+
+// Deployment history plus a live build log: follows any deploy the dashboard runs (create, redeploy, deploy now, push webhook) while the page is open
+function deploymentsCard(box, name, source, undeployed, refresh) {
+  const TRIGGERS = { create: 'Created from GitHub', redeploy: 'Redeploy', manual: 'Deploy now', push: 'Push (auto deploy)' };
+  const head = el('div', '', { className: 'row' });
+  const live = el('pre', '', { className: 'log', hidden: true });
+  const liveHead = el('p', '', { className: 'hint', hidden: true });
+  const list = el('div', '');
+  if (source) {
+    head.append(el('span', `Source: ${source.repo} (${source.branch})`, { className: 'hint' }),
+      el('button', undeployed ? 'Redeploy (retry failed deploy)' : 'Redeploy', { className: 'primary', onclick: guard(async () => {
+        await api(`/api/apps/${name}/redeploy?background=1`, { method: 'POST' });
+        poll(true);
+      }) }));
+  }
+  box.append(head, liveHead, live, list, el('p', 'Deploys started from this dashboard are recorded. Direct git pushes are not shown here (the apps list still shows when they were deployed).', { className: 'hint' }));
+
+  const render = (history) => {
+    list.replaceChildren();
+    if (!history.length) { list.append(el('p', 'No deployments recorded yet.', { className: 'hint' })); return; }
+    const table = el('table', '', { className: 'deploys' });
+    for (const h of history) {
+      const tr = el('tr', ''), log = el('pre', '', { className: 'log', hidden: true }), btn = el('button', 'View log');
+      btn.onclick = guard(async () => {
+        if (!log.hidden) { log.hidden = true; btn.textContent = 'View log'; return; }
+        log.textContent = await (await fetch(`/api/apps/${name}/deployments/${h.id}/log`)).text() || '(no output recorded)';
+        log.hidden = false; btn.textContent = 'Hide log';
+      });
+      const status = el('span', h.ok ? 'succeeded' : 'failed', { className: `badge ${h.ok ? 'ok' : 'warn'}` });
+      const when = el('td', new Date(h.at).toLocaleString());
+      when.append(el('div', TRIGGERS[h.trigger] || h.trigger, { className: 'hint' }));
+      const st = el('td', ''); st.append(status);
+      const ac = el('td', ''); ac.append(btn);
+      tr.append(when, st, el('td', `took ${fmtDuration(h.ms)}`), ac);
+      table.append(tr);
+      const lr = el('tr', ''), lc = el('td', '', { colSpan: 4 }); lc.append(log); lr.append(lc); table.append(lr);
+    }
+    list.append(table);
+  };
+
+  let runId = 0, since = 0, timer = null, wasRunning = false, startedAt = 0;
+  const tick = () => { if (wasRunning) liveHead.textContent = `Deploying for ${fmtDuration(Date.now() - startedAt)}...`; };
+  async function poll(fast) {
+    clearTimeout(timer);
+    if (!live.isConnected || currentApp !== name) return;
+    let d;
+    try { d = await api(`/api/apps/${name}/deployments?run=${runId}&since=${since}`); } catch { timer = setTimeout(poll, 5000); return; }
+    if (d.running) {
+      if (d.run !== runId) { runId = d.run; since = 0; live.textContent = ''; }
+      const atBottom = live.scrollTop + live.clientHeight >= live.scrollHeight - 20;
+      live.textContent += d.text; since = d.next;
+      if (atBottom) live.scrollTop = live.scrollHeight;
+      live.hidden = liveHead.hidden = false; wasRunning = true; startedAt = d.startedAt;
+      tick();
+      render(d.history);
+      timer = setTimeout(poll, 1500);
+      return;
+    }
+    if (wasRunning) {
+      wasRunning = false; runId = 0; since = 0;
+      const last = d.history[0];
+      liveHead.textContent = last ? `Last deploy ${last.ok ? 'succeeded' : 'failed'} in ${fmtDuration(last.ms)}.` : '';
+      refreshStatusSoon();
+    }
+    render(d.history);
+    timer = setTimeout(poll, fast ? 1000 : 5000);
+  }
+  poll();
+}
+const refreshStatusSoon = () => setTimeout(() => { if (typeof refreshStatus === 'function') refreshStatus(); }, 500);
 
 const dbBadge = (status) => {
   const ok = /running/i.test(status);

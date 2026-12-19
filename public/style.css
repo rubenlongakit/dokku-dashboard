@@ -118,3 +118,9 @@ textarea.bulk{width:100%;box-sizing:border-box;font-family:ui-monospace,monospac
 .kv:last-child{border-bottom:0}
 .kv span:last-child{text-align:right;word-break:break-word;min-width:0}
 .tile strong{overflow-wrap:anywhere}
+
+.log[hidden]{display:none}
+table.deploys td:first-child{font-family:inherit;color:inherit;width:auto}
+table.deploys td{white-space:normal;text-align:left;vertical-align:top}
+table.deploys td:last-child{text-align:right;white-space:nowrap}
+table.deploys .log{text-align:left;max-height:320px;overflow:auto;margin:.2rem 0}

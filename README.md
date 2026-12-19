@@ -29,7 +29,7 @@ The server SSHes to your Dokku host (`DOKKU_SSH_TARGET`) with `SSH_KEY_PATH`. Us
 - Manage opens on its own page with a Back button (apps and databases)
 - Per-app management: status, URLs, restart/start/stop/rebuild, environment variables, logs
 - PostgreSQL databases: create / destroy, info, info/connection string, restart, expose/unexpose, logs, backup (download dump) and restore (import), link / unlink to apps (requires the [dokku-postgres](https://github.com/dokku/dokku-postgres) plugin: `sudo dokku plugin:install https://github.com/dokku/dokku-postgres.git`)
-- Per-app deploy instructions (git remote, push, GitHub Actions snippet)
+- Per-app deployment history on the Manage Overview tab: when, trigger, result, how long it took, and the build log of the last 10 deploys started from the dashboard (create, Redeploy, Deploy now, auto deploy). While a deploy is running and you are on the page, its log streams live. Direct `git push` deploys are not recorded. Stored in `deploys.json`.
 - Per-app domains (add / remove)
 - Let's Encrypt HTTPS: enable / renew / disable, global account email, auto-renew (requires the [dokku-letsencrypt](https://github.com/dokku/dokku-letsencrypt) plugin: `sudo dokku plugin:install https://github.com/dokku/dokku-letsencrypt.git`)
 - Server tab: live CPU, memory, disk, load, uptime and Dokku version of the host running the dashboard (assumes the dashboard runs on the Dokku server).
