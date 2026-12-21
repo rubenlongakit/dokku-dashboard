@@ -344,7 +344,20 @@ async function showApp(name) {
   box = card('env', 'Environment variables');
   const table = el('table', '');
   for (const [k, v] of Object.entries(config)) {
-    const tr = el('tr', ''), kc = el('td', k), vc = el('td', v), ac = el('td', '');
+    const tr = el('tr', ''), kc = el('td', k), vc = el('td', ''), ac = el('td', '');
+    let shown = false;
+    const vtext = el('span', '••••••••', { title: 'Hidden' });
+    const toggle = el('button', 'Show', { type: 'button', onclick: () => { shown = !shown; vtext.textContent = shown ? v : '••••••••'; toggle.textContent = shown ? 'Hide' : 'Show'; } });
+    vc.append(vtext);
+    const copy = el('button', 'Copy', { type: 'button', onclick: guard(async () => {
+      try { await navigator.clipboard.writeText(v); } catch {
+        const ta = el('textarea', '', { value: v }); document.body.append(ta); ta.select();
+        const ok = document.execCommand('copy'); ta.remove(); if (!ok) throw new Error('Could not copy to the clipboard');
+      }
+      copy.textContent = 'Copied'; setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
+    }) });
+    const edit = el('button', 'Edit', { type: 'button', onclick: () => { ki.value = k; vi.value = v; vi.focus(); form.scrollIntoView({ block: 'center' }); } });
+    ac.append(toggle, copy, edit);
     ac.append(el('button', 'Unset', { onclick: guard(async () => { await api(`/api/apps/${name}/config/${k}${restartBox.checked ? '' : '?restart=0'}`, { method: 'DELETE' }); refresh(); }) }));
     tr.append(kc, vc, ac); table.append(tr);
   }
