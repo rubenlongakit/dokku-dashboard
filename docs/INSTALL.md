@@ -126,7 +126,30 @@ certbot --nginx -d dash.example.com
 
 Open `https://dash.example.com` and sign in with `DASHBOARD_USER` / `DASHBOARD_PASSWORD`.
 
-## 7. Optional
+## 7. HTTPS for apps on the global domain
+
+Let's Encrypt certificates are issued per app (HTTP-01 challenge), so each app at `<app>.example.com` gets its own certificate. This needs the DNS wildcard record from the top of this guide and ports 80 and 443 open, and step 2 must be done (`letsencrypt:set --global email ...` and the cron job, which renews certificates automatically).
+
+In the dashboard: open the app, go to **Domains & HTTPS** and click enable HTTPS. Or on the server:
+
+```sh
+dokku letsencrypt:enable <app>
+dokku letsencrypt:list          # shows expiry and renewal time
+```
+
+To turn it on for every existing app at once:
+
+```sh
+dokku letsencrypt:enable --all   # check `dokku letsencrypt:help` on your version if this flag is missing
+```
+
+Notes:
+- `example.com` itself (the bare global domain) has no app until you point one at it: `dokku domains:add <app> example.com`, then enable HTTPS for that app again so the certificate covers it.
+- Let's Encrypt wildcard certificates (`*.example.com`) need a DNS challenge and are not what the plugin does by default. Per-app certificates are the simple route; they are limited to about 50 new certificates per week per registered domain.
+- If enabling fails, check that the app's DNS record resolves to this server and that `dokku domains:report <app>` lists the hostname.
+- The dashboard itself (`dash.example.com`) is covered by certbot in step 6, not by this plugin.
+
+## 8. Optional
 
 - Auto-update: set `AUTO_UPDATE=true`, `GITHUB_WEBHOOK_SECRET` and a push webhook to `https://dash.example.com/api/webhooks/github`.
 - Add swap if the server has under 2 GB of RAM, because builds are memory hungry:
