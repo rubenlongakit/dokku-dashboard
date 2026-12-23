@@ -396,7 +396,72 @@ async function showApp(name) {
   tile('Auto deploy', ad.config ? el('strong', `${ad.config.branch}`) : el('strong', 'off'));
   tile('Env variables', el('strong', String(Object.keys(config).length)));
   panels.overview.prepend(summary);
+  usageCard(card('overview', 'Resource usage'), name);
   deploymentsCard(card('overview', 'Deployments'), name, ad.source, info.report.Deployed === 'false', refresh);
+}
+
+// CPU and memory graphs per app. The server keeps per-minute peaks for 24h, so the lines show the peak in each minute.
+function usageChart(points, from, to, key, fmt, color) {
+  const W = 600, H = 140, L = 44, B = 18, T = 8, R = 6;
+  const pts = points.filter((p) => p.t >= from);
+  const max = Math.max(...pts.map((p) => p[key]), 0) || 1;
+  const top = max * 1.15;
+  const x = (t) => L + (t - from) / (to - from) * (W - L - R);
+  const y = (v) => T + (1 - v / top) * (H - T - B);
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`); svg.setAttribute('class', 'chart'); svg.setAttribute('role', 'img');
+  const add = (tag, attrs, text) => { const n = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); if (text) n.textContent = text; svg.append(n); return n; };
+  for (const f of [0, 0.5, 1]) {
+    const v = top * f;
+    add('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'grid' });
+    add('text', { x: L - 4, y: y(v) + 3, class: 'axis', 'text-anchor': 'end' }, fmt(v));
+  }
+  for (const f of [0, 0.5, 1]) {
+    const t = from + (to - from) * f;
+    add('text', { x: x(t), y: H - 4, class: 'axis', 'text-anchor': f === 0 ? 'start' : f === 1 ? 'end' : 'middle' }, new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+  }
+  if (pts.length) {
+    // break the line where samples are missing (dashboard was down) instead of drawing across the gap
+    let d = '', prev = null;
+    for (const p of pts) { d += `${prev && p.t - prev > 150000 ? 'M' : prev ? 'L' : 'M'}${x(p.t).toFixed(1)},${y(p[key]).toFixed(1)} `; prev = p.t; }
+    add('path', { d, fill: 'none', stroke: color, 'stroke-width': 1.6 });
+    const pk = pts.reduce((a, b) => (b[key] > a[key] ? b : a));
+    add('circle', { cx: x(pk.t), cy: y(pk[key]), r: 3, fill: color });
+    const t = add('title', {}, ''); t.textContent = `Peak ${fmt(pk[key])} at ${new Date(pk.t).toLocaleTimeString()}`;
+  }
+  return { svg, peak: pts.length ? Math.max(...pts.map((p) => p[key])) : null };
+}
+
+function usageCard(box, name) {
+  const RANGES = [['1h', 3600e3], ['6h', 6 * 3600e3], ['24h', 24 * 3600e3]];
+  let range = RANGES[0];
+  const bar = el('div', '', { className: 'row' });
+  const body = el('div', '');
+  for (const r of RANGES) {
+    const b = el('button', r[0], { type: 'button', className: r === range ? 'primary' : '', onclick: () => { range = r; for (const c of bar.children) c.className = c.textContent === r[0] ? 'primary' : ''; draw(); } });
+    bar.append(b);
+  }
+  box.append(bar, body);
+  let data = { points: [] };
+  const fmtCpu = (v) => `${v.toFixed(v < 10 ? 1 : 0)}%`;
+  const draw = () => {
+    body.replaceChildren();
+    if (data.error && !data.points.length) { body.append(el('p', `Usage data unavailable: ${data.error}`, { className: 'hint' })); return; }
+    if (!data.points.length) { body.append(el('p', 'No samples yet. The dashboard samples every 15 seconds; check back in a minute (the app must be running).', { className: 'hint' })); return; }
+    const to = Date.now(), from = to - range[1];
+    for (const [title, key, fmt, color] of [['CPU (100% = one core)', 'cpu', fmtCpu, '#2563eb'], ['Memory', 'mem', fmtBytes, '#16a34a']]) {
+      const { svg, peak } = usageChart(data.points, from, to, key, fmt, color);
+      const h = el('div', '', { className: 'chart-head' });
+      h.append(el('strong', title), el('span', peak == null ? 'no data in this range' : `peak ${fmt(peak)}`, { className: 'hint' }));
+      body.append(h, svg);
+    }
+  };
+  const load = async () => { data = await api(`/api/apps/${name}/usage`); draw(); };
+  load().catch(() => {});
+  const timer = setInterval(() => {
+    if (!box.isConnected || currentApp !== name) return clearInterval(timer);
+    if (!document.hidden) load().catch(() => {});
+  }, 30000);
 }
 
 // Deployment history plus a live build log: follows any deploy the dashboard runs (create, redeploy, deploy now, push webhook) while the page is open
