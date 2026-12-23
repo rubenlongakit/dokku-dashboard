@@ -38,9 +38,9 @@ const PUBKEY_RE = /^(ssh-(rsa|ed25519)|ecdsa-sha2-nistp\d+|sk-[a-z0-9@.-]+) [A-Z
 const SSH_MUX_DIR = path.join(os.tmpdir(), `dokku-dashboard-ssh-${process.getuid ? process.getuid() : 'u'}`);
 try { fs.mkdirSync(SSH_MUX_DIR, { recursive: true, mode: 0o700 }); } catch {}
 
-function sshArgsFor(args) {
+function sshArgsFor(args, raw = false) {
   // dokku@host forced command takes args directly; other users need the dokku binary
-  const remote = DOKKU_SSH_TARGET.startsWith('dokku@') ? args : ['dokku', ...args];
+  const remote = raw || DOKKU_SSH_TARGET.startsWith('dokku@') ? args : ['dokku', ...args];
   const sshArgs = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=accept-new',
     '-o', 'ControlMaster=auto', '-o', `ControlPath=${SSH_MUX_DIR}/%C`, '-o', 'ControlPersist=300', '-o', 'ServerAliveInterval=30'];
   if (SSH_KEY_PATH) sshArgs.push('-i', SSH_KEY_PATH);
@@ -48,9 +48,9 @@ function sshArgsFor(args) {
   return sshArgs;
 }
 
-function dokku(args, input, { timeout = 60000, combine = false } = {}) {
+function dokku(args, input, { timeout = 60000, combine = false, raw = false } = {}) {
   return new Promise((resolve, reject) => {
-    const p = execFile('ssh', sshArgsFor(args), { timeout, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) =>
+    const p = execFile('ssh', sshArgsFor(args, raw), { timeout, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) =>
       err ? reject(new Error(err.killed ? `Timed out after ${timeout / 1000}s: ${args.slice(0, 3).join(' ')}` : (stderr.trim() || err.message))) : resolve(combine ? stdout + stderr : stdout)
     );
     p.stdin.on('error', () => {}); // ssh may exit before reading stdin; its exit status reports the failure
@@ -988,5 +988,57 @@ async function autoUpdateSelf(branch) {
     if (r.updated && r.serverChanged) restartService();
   } catch (e) { console.error(`auto-update failed: ${e.message}`); }
 }
+
+// --- Resource usage history: `docker stats` is sampled every 15s and kept as per-minute peaks for 24h ---
+const USAGE_FILE = path.join(path.dirname(DATA_FILE), 'usage.json');
+const USAGE_KEEP_MS = 24 * 3600 * 1000;
+let usage = (() => { try { return JSON.parse(fs.readFileSync(USAGE_FILE, 'utf8')); } catch { return {}; } })();
+let usageError = null;
+const toBytes = (s) => {
+  const m = /^([\d.]+)\s*([KMGT]?i?B)/i.exec(s || '');
+  if (!m) return 0;
+  const u = m[2].toUpperCase();
+  return Number(m[1]) * ({ B: 1, KB: 1e3, KIB: 1024, MB: 1e6, MIB: 1024 ** 2, GB: 1e9, GIB: 1024 ** 3, TB: 1e12, TIB: 1024 ** 4 }[u] || 1);
+};
+
+async function sampleUsage() {
+  if (DOKKU_SSH_TARGET.startsWith('dokku@')) { usageError = 'Usage graphs need an SSH target that can run docker (e.g. root@localhost), not dokku@'; return; }
+  const out = await dokku(['docker', 'stats', '--no-stream', '--format', '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}'], undefined, { timeout: 20000, raw: true });
+  usageError = null;
+  const per = {};
+  for (const l of lines(out)) {
+    const [cname, cpu, mem] = l.split('\t');
+    const app = (cname || '').split('.')[0];
+    if (!cname.includes('.') || !APP_RE.test(app)) continue; // dokku containers are <app>.<process>.<n>
+    const e = per[app] || (per[app] = { cpu: 0, mem: 0 });
+    e.cpu += parseFloat(cpu) || 0;
+    e.mem += toBytes((mem || '').split('/')[0]);
+  }
+  const minute = Math.floor(Date.now() / 60000) * 60000;
+  const cutoff = Date.now() - USAGE_KEEP_MS;
+  for (const app of new Set([...Object.keys(usage), ...Object.keys(per)])) {
+    const arr = (usage[app] || []).filter((b) => b.t >= cutoff);
+    const cur = per[app] || { cpu: 0, mem: 0 }; // an app with no running container counts as 0
+    const last = arr[arr.length - 1];
+    if (last && last.t === minute) { last.cpu = Math.max(last.cpu, cur.cpu); last.mem = Math.max(last.mem, cur.mem); }
+    else arr.push({ t: minute, cpu: cur.cpu, mem: cur.mem });
+    usage[app] = arr.some((b) => b.cpu || b.mem) ? arr : undefined;
+    if (!usage[app]) delete usage[app];
+  }
+}
+let usageBusy = false;
+const usageTick = async () => {
+  if (usageBusy) return;
+  usageBusy = true;
+  try { await sampleUsage(); } catch (e) { usageError = e.message; } finally { usageBusy = false; }
+};
+setInterval(usageTick, 15000).unref();
+setTimeout(usageTick, 3000).unref();
+setInterval(() => { try { fs.writeFileSync(USAGE_FILE, JSON.stringify(usage)); } catch {} }, 5 * 60 * 1000).unref();
+process.on('SIGTERM', () => { try { fs.writeFileSync(USAGE_FILE, JSON.stringify(usage)); } catch {} process.exit(0); });
+
+app.get('/api/apps/:name/usage', validApp, wrap(async (req, res) => {
+  res.json({ error: usageError, points: usage[req.params.name] || [] });
+}));
 
 app.listen(PORT, () => console.log(`dokku-dashboard listening on ${PORT}`));
