@@ -263,7 +263,71 @@ Notes:
 
 ## 8. Optional
 
-- Auto-update: set `AUTO_UPDATE=true`, `GITHUB_WEBHOOK_SECRET` and a push webhook to `https://dash.example.com/api/webhooks/github`.
+- Auto-update the dashboard from GitHub on every push: see section 9.
+
+## 9. Auto-update the dashboard on every push
+
+When you push to the dashboard's own GitHub repo, GitHub calls the dashboard's webhook; the dashboard runs `git pull --ff-only` in `/opt/dokku-dashboard`, runs `npm install` if `package.json` changed, and restarts itself if server code changed (front-end-only changes need no restart). It only updates when the pushed branch is the branch checked out on the server.
+
+**1. Let the server pull without a password** (needed if the repo is private). Use a read-only deploy key:
+
+```sh
+ssh-keygen -t ed25519 -N "" -f /root/.ssh/dash_deploy
+cat /root/.ssh/dash_deploy.pub     # add under repo > Settings > Deploy keys (leave "Allow write access" off)
+cat >> /root/.ssh/config <<'EOF'
+Host github.com
+  IdentityFile /root/.ssh/dash_deploy
+  IdentitiesOnly yes
+EOF
+cd /opt/dokku-dashboard
+git remote set-url origin git@github.com:rubenlongakit/dokku-dashboard.git
+git pull --ff-only    # must succeed without prompts (accept the GitHub host key the first time)
+```
+
+The remote must stay a `github.com` URL; the dashboard reads the repo name from it. HTTPS with a token in the URL also works, but a deploy key is safer.
+
+**2. Configure the dashboard.** Generate a secret with `openssl rand -hex 20` and add to `/opt/dokku-dashboard/.env`:
+
+```sh
+AUTO_UPDATE=true
+GITHUB_WEBHOOK_SECRET=<the secret>
+PUBLIC_URL=https://dash.example.com
+# SERVICE_NAME=dokku-dashboard   # only if your systemd unit has another name
+```
+
+```sh
+systemctl restart dokku-dashboard
+```
+
+**3. Add the webhook on GitHub.** In the repo go to Settings > Webhooks > Add webhook:
+- Payload URL: `https://dash.example.com/api/webhooks/github`
+- Content type: `application/json`
+- Secret: the same secret as in `.env`
+- Events: **Just the push event**
+
+Or with the GitHub CLI:
+
+```sh
+gh api repos/rubenlongakit/dokku-dashboard/hooks -f name=web -F active=true -f 'events[]=push' \
+  -f 'config[url]=https://dash.example.com/api/webhooks/github' -f 'config[content_type]=json' -f 'config[secret]=<the secret>'
+```
+
+The webhook endpoint is the only route without basic auth; it is protected by the HMAC signature, so keep the secret private and make sure `https://dash.example.com` is reachable from the internet (GitHub must be able to call it).
+
+**4. Test it.** Push a small change to the branch the server has checked out (`git -C /opt/dokku-dashboard branch --show-current`). Then:
+
+```sh
+journalctl -u dokku-dashboard -n 20 --no-pager | grep auto-update
+```
+
+You should see `auto-update: pulled` (plus `, restarting` for server changes). GitHub's Settings > Webhooks > Recent deliveries shows each call; a `ping` returns `pong`.
+
+**Troubleshooting**
+- `401 Bad signature`: the webhook secret differs from `GITHUB_WEBHOOK_SECRET`.
+- `503 ... not configured`: `GITHUB_WEBHOOK_SECRET` is missing from `.env`, or the service was not restarted.
+- Nothing in the log: the pushed branch differs from the server's checked-out branch, `AUTO_UPDATE` is not `true`, or the `origin` URL is not on github.com.
+- `auto-update failed: ... --ff-only`: the server's copy has local commits or edits that block a fast-forward. Check `git -C /opt/dokku-dashboard status`; if nothing there matters, `git reset --hard origin/<branch>`.
+- If the restart via `sudo systemctl` fails, the dashboard exits and systemd restarts it (the unit has `Restart=always`).
 
 ## Troubleshooting
 
