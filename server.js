@@ -373,6 +373,29 @@ app.put('/api/apps/:name/config', validApp, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// --- Memory limit per app (resource plugin, built into Dokku) ---
+const MEM_RE = /^\d{1,6}[kmgKMG]?[bB]?$/;
+const memOf = (rep) => {
+  const k = Object.keys(rep).find((x) => /limit/i.test(x) && /memory/i.test(x) && !/swap/i.test(x));
+  const v = k ? rep[k].trim() : '';
+  return /^(0|none|unlimited)?$/i.test(v) ? '' : v;
+};
+
+app.get('/api/apps/:name/memory', validApp, wrap(async (req, res) => {
+  res.json({ limit: memOf(parseReport(await dokku(['resource:report', req.params.name]))) });
+}));
+
+app.put('/api/apps/:name/memory', validApp, wrap(async (req, res) => {
+  const n = req.params.name, limit = String(req.body.limit || '').trim();
+  if (!limit) await dokku(['resource:limit-clear', n]);
+  else {
+    if (!MEM_RE.test(limit)) return res.status(400).json({ error: 'Use a number with an optional unit, e.g. 512m or 1g' });
+    await dokku(['resource:limit', '--memory', limit, n]);
+  }
+  if (req.body.restart) await dokku(['ps:restart', n], undefined, { timeout: 5 * 60 * 1000 });
+  res.json({ ok: true });
+}));
+
 // --- Deploy speed: zero-downtime check timings and skipping ---
 const CHECK_VARS = { wait: 'DOKKU_CHECKS_WAIT', timeout: 'DOKKU_CHECKS_TIMEOUT', attempts: 'DOKKU_CHECKS_ATTEMPTS' };
 
@@ -380,7 +403,8 @@ app.get('/api/apps/:name/speed', validApp, wrap(async (req, res) => {
   const n = req.params.name;
   const [cfg, rep] = await Promise.all([dokku(['config:show', n]), dokku(['checks:report', n]).catch(() => '')]);
   const c = parseReport(cfg);
-  const disabled = (parseReport(rep)['checks-disabled-list'] || 'none').trim();
+  const r = parseReport(rep), dk = Object.keys(r).find((x) => /disabled/i.test(x));
+  const disabled = (dk ? r[dk] : 'none').trim();
   const out = { skip: disabled !== 'none' && disabled !== '' };
   for (const [k, v] of Object.entries(CHECK_VARS)) out[k] = c[v] || '';
   res.json(out);

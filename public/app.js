@@ -238,6 +238,23 @@ async function showApp(name) {
   }
   page.append(head, subtabs, ...PANELS.map(([id]) => panels[id]));
 
+  const mem = await api(`/api/apps/${name}/memory`);
+  box = card('deploy', 'Memory limit');
+  box.append(el('p', 'Caps how much RAM the app\'s containers can use (e.g. 512m or 1g); a container over the limit is killed and restarted. Leave empty for no limit. Takes effect when the app restarts.', { className: 'hint' }));
+  const memForm = el('form', '', { className: 'row' });
+  const memLimit = el('input', '', { placeholder: 'e.g. 512m (empty = no limit)', value: mem.limit || '', size: 24, 'aria-label': 'Memory limit' });
+  const memRestart = el('input', '', { type: 'checkbox', checked: true });
+  const memRl = el('label', ' Restart now'); memRl.prepend(memRestart);
+  const memStat = el('p', '', { className: 'hint' });
+  memForm.append(memLimit, memRl, el('button', 'Save', { className: 'primary', type: 'submit' }));
+  memForm.onsubmit = guard(async (e) => {
+    e.preventDefault();
+    memStat.textContent = memRestart.checked ? 'Saving and restarting...' : 'Saving...';
+    await api(`/api/apps/${name}/memory`, { method: 'PUT', body: JSON.stringify({ limit: memLimit.value, restart: memRestart.checked }) });
+    memStat.textContent = memRestart.checked ? 'Saved and restarted.' : 'Saved. Applies on the next restart or deploy.';
+  });
+  box.append(memForm, memStat);
+
   const sp = await api(`/api/apps/${name}/speed`);
   box = card('deploy', 'Deploy speed');
   box.append(el('p', 'After the new container starts, Dokku waits and checks it before switching traffic. Lower values make deploys faster; skipping the checks is fastest but a broken release goes live. Applies from the next deploy.', { className: 'hint' }));
