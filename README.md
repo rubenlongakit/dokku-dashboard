@@ -3,6 +3,8 @@ Custom Dokku dashboard with SSH key management and setup instructions
 
 ## Setup
 
+Fresh Ubuntu server (Dokku + dashboard + HTTPS): see [docs/INSTALL.md](docs/INSTALL.md).
+
 ```sh
 npm install
 cp .env.example .env   # edit values, then export them
