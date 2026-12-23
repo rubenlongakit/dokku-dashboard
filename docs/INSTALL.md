@@ -3,14 +3,114 @@
 Steps for a new Ubuntu LTS server (written for 26.04). Run everything as root (or prefix with `sudo`).
 Replace `example.com` with your domain and `dash.example.com` with the dashboard hostname. Create DNS A records for `example.com`, `*.example.com` and `dash.example.com` pointing at the server first.
 
-## 1. Prepare the server
+## 0. Install Ubuntu Server 26.04 LTS
+
+Sized for one machine running both apps and databases: Core i5-12400 (6 cores / 12 threads), 36 GB RAM, 256 GB disk. Back up anything on the disk first, the installer wipes it.
+
+**BIOS/UEFI (before installing)**
+- Boot mode UEFI; Secure Boot can stay on.
+- Set "Restore on AC power loss" to **Power On**, so the server comes back after an outage.
+- Enable XMP/EXPO only if the RAM is stable with it; run a memtest if the machine is new.
+- Use a UPS if you can: databases dislike sudden power loss.
+
+**Installer** (write the *Ubuntu Server* ISO from ubuntu.com to a USB stick and boot it)
+1. Language and keyboard: your choice. Installation type: **Ubuntu Server** (not minimized).
+2. Network: use a **static IP**, or a DHCP reservation on your router, so DNS and port forwards never break. Note the address.
+3. Storage: choose **Custom storage layout**, wipe the whole disk, then create:
+   - EFI partition (ESP), 1 GB, FAT32, mounted at `/boot/efi`
+   - `/boot` partition, 2 GB, ext4
+   - an LVM volume group on the rest, with one logical volume for `/`: **about 220 GB, ext4**. Leave ~20 GB free in the volume group for snapshots or later growth.
+   - **No separate swap partition and no disk encryption.** Encryption means typing a passphrase after every reboot; a swap file is set up below.
+   - Why one big `/`: Docker images, build cache, app data and Postgres data all grow together, and several small partitions fill up unpredictably. ext4 (or XFS) works well with Docker's `overlay2` driver. The default guided LVM layout only allocates about half of the disk to `/`, so do not accept it unchanged.
+4. Profile: a hostname such as `dokku` and a normal admin user with a strong password.
+5. SSH: tick **Install OpenSSH server** and **import your SSH key from GitHub**. Select no featured snaps (Dokku installs Docker itself).
+6. Finish, remove the USB stick, reboot, then log in over SSH from your computer.
+
+If you accepted the guided LVM layout, grow the root volume to use the free space:
+
+```sh
+lvextend -r -L 220G /dev/ubuntu-vg/ubuntu-lv   # -r also resizes the filesystem
+df -h /
+```
+
+## 1. Prepare and tune the server
 
 ```sh
 apt update && apt -y upgrade
-apt -y install git curl ufw
+apt -y install git curl ufw fail2ban chrony unattended-upgrades
+timedatectl set-timezone UTC          # or your timezone
+dpkg-reconfigure -plow unattended-upgrades   # answer Yes: automatic security updates
 ufw allow OpenSSH && ufw allow 80 && ufw allow 443 && ufw --force enable
-reboot   # if the upgrade installed a new kernel
 ```
+
+**SSH hardening.** Once key login works from your computer, disable passwords. Test from a second terminal so you cannot lock yourself out:
+
+```sh
+echo 'PasswordAuthentication no' > /etc/ssh/sshd_config.d/10-hardening.conf
+systemctl reload ssh
+```
+
+**Swap (8 GB).** With 36 GB RAM, swap is only a safety net:
+
+```sh
+fallocate -l 8G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+echo '/swapfile none swap sw 0 0' >> /etc/fstab
+```
+
+**Kernel and limits.** Good defaults for Docker, Postgres and many containers:
+
+```sh
+cat > /etc/sysctl.d/99-dokku.conf <<'EOF'
+vm.swappiness = 10
+vm.max_map_count = 262144
+fs.inotify.max_user_watches = 524288
+fs.inotify.max_user_instances = 1024
+fs.file-max = 2097152
+net.core.somaxconn = 4096
+net.ipv4.ip_local_port_range = 10240 65535
+EOF
+sysctl --system
+```
+
+**Docker log rotation.** Without it, container logs grow until the disk is full. Create the file *before* installing Dokku:
+
+```sh
+mkdir -p /etc/docker
+cat > /etc/docker/daemon.json <<'EOF'
+{
+  "log-driver": "json-file",
+  "log-opts": { "max-size": "10m", "max-file": "3" },
+  "live-restore": true
+}
+EOF
+```
+
+If Docker is already installed, run `systemctl restart docker` afterwards (containers stop briefly).
+
+**Disk hygiene (256 GB fills up with old images).** A weekly cleanup; `fstrim.timer` (SSD trim) is already enabled by default on Ubuntu:
+
+```sh
+cat > /etc/cron.weekly/docker-prune <<'EOF'
+#!/bin/sh
+docker image prune -af --filter "until=168h"
+docker builder prune -af --filter "until=168h"
+EOF
+chmod +x /etc/cron.weekly/docker-prune
+systemctl status fstrim.timer --no-pager | head -3
+```
+
+**Memory plan for 36 GB** (apps and databases on the same box). Keep about 4 GB for the OS and dashboard, give Postgres a share, and cap apps so one runaway app cannot starve the database:
+
+| Use | Budget |
+| --- | --- |
+| Ubuntu, Docker, nginx, dashboard | ~4 GB |
+| PostgreSQL `shared_buffers` | 6 to 8 GB |
+| Page cache (what Postgres `effective_cache_size` assumes) | ~16 GB, uses free memory automatically |
+| Apps | ~12 GB total; set a memory limit per app in the dashboard (Manage > Deploy > Memory limit) |
+
+The 12400 has 6 cores / 12 threads, so several busy apps plus Postgres fit well. Docker uses all cores by default; no CPU tuning is needed. Cap a CPU-hungry app with `dokku resource:limit --cpu 2 <app>`.
+
+Reboot now if the upgrade installed a new kernel: `reboot`.
 
 ## 2. Install Dokku
 
@@ -34,6 +134,18 @@ dokku plugin:install https://github.com/dokku/dokku-letsencrypt.git
 dokku letsencrypt:set --global email you@example.com
 dokku letsencrypt:cron-job --add
 ```
+
+### PostgreSQL settings for this server
+
+After creating a database (`dokku postgres:create <name>`, or in the dashboard), apply settings sized for 36 GB of RAM shared with apps. The dashboard's **Memory tuning** card sets `shared_buffers` and keeps the other options, so they work together:
+
+```sh
+dokku postgres:upgrade <name> --config-options "-c shared_buffers=8GB -c effective_cache_size=20GB -c work_mem=32MB -c maintenance_work_mem=1GB -c max_connections=150 -c random_page_cost=1.1 -c effective_io_concurrency=200 -c checkpoint_completion_target=0.9 -c wal_compression=on"
+```
+
+`random_page_cost=1.1` and `effective_io_concurrency=200` assume an SSD or NVMe disk. This recreates the container briefly; the data is kept. With several databases, split `shared_buffers` between them (about 8 GB in total). Use the dashboard's **Benchmark** tab to check disk speed.
+
+Back up off the server: the single disk is a single point of failure. Use scheduled backups to S3-compatible storage (`dokku postgres:backup-auth` and `dokku postgres:backup-schedule`, see the plugin README) or download dumps from the dashboard.
 
 ## 3. Install Node.js
 
@@ -152,8 +264,6 @@ Notes:
 ## 8. Optional
 
 - Auto-update: set `AUTO_UPDATE=true`, `GITHUB_WEBHOOK_SECRET` and a push webhook to `https://dash.example.com/api/webhooks/github`.
-- Add swap if the server has under 2 GB of RAM, because builds are memory hungry:
-  `fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab`
 
 ## Troubleshooting
 
