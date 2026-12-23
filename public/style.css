@@ -124,3 +124,7 @@ table.deploys td:first-child{font-family:inherit;color:inherit;width:auto}
 table.deploys td{white-space:normal;text-align:left;vertical-align:top}
 table.deploys td:last-child{text-align:right;white-space:nowrap}
 table.deploys .log{text-align:left;max-height:320px;overflow:auto;margin:.2rem 0}
+.chart{width:100%;height:auto;display:block;margin-bottom:.8rem}
+.chart .grid{stroke:var(--border);stroke-width:1}
+.chart .axis{fill:var(--muted,#6b7280);font-size:10px}
+.chart-head{display:flex;justify-content:space-between;gap:1rem;margin-top:.4rem}
