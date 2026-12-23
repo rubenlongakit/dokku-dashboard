@@ -550,6 +550,26 @@ app.get('/api/postgres/:svc', validSvc, wrap(async (req, res) => {
   res.json(parseReport(await dokku(['postgres:info', req.params.svc])));
 }));
 
+// shared_buffers is a server option that dokku-postgres stores as container config options; changing it recreates the container (data is kept)
+const PG_OPT_RE = /(?:^|\s)-c\s+shared_buffers=\S+/g;
+const pgOptions = (info) => { const k = Object.keys(info).find((x) => /config options/i.test(x)); return k ? info[k].trim() : ''; };
+const sharedBuffersOf = (opts) => { const m = /-c\s+shared_buffers=(\S+)/.exec(opts); return m ? m[1] : ''; };
+
+app.get('/api/postgres/:svc/tuning', validSvc, wrap(async (req, res) => {
+  const opts = pgOptions(parseReport(await dokku(['postgres:info', req.params.svc])));
+  res.json({ options: opts, sharedBuffers: sharedBuffersOf(opts), hostMemory: os.totalmem() });
+}));
+
+app.put('/api/postgres/:svc/tuning', validSvc, wrap(async (req, res) => {
+  const n = req.params.svc, v = String(req.body.sharedBuffers || '').trim();
+  if (v && !/^\d{1,7}\s?(kB|MB|GB|TB)$/i.test(v)) return res.status(400).json({ error: 'Use a number with a unit, e.g. 256MB or 1GB' });
+  const value = v.replace(/\s/g, '').replace(/(kb|mb|gb|tb)$/i, (u) => (u.toLowerCase() === 'kb' ? 'kB' : u.toUpperCase()));
+  const rest = pgOptions(parseReport(await dokku(['postgres:info', n]))).replace(PG_OPT_RE, '').trim();
+  const next = [rest, value && `-c shared_buffers=${value}`].filter(Boolean).join(' ');
+  await dokku(['postgres:upgrade', '--config-options', next, n], undefined, { timeout: 10 * 60 * 1000 });
+  res.json({ ok: true, options: next });
+}));
+
 app.delete('/api/postgres/:svc', validSvc, wrap(async (req, res) => {
   await dokku(['postgres:destroy', req.params.svc, '--force']);
   res.status(204).end();

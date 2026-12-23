@@ -625,6 +625,26 @@ async function showDb(name) {
     el('button', 'Restart', { onclick: guard(async () => { await post(`/api/postgres/${name}/restart`); refresh(); }) }));
   box.append(nrow, el('p', 'Exposing publishes the database port on the server; make sure your firewall only allows trusted IPs.', { className: 'hint' }));
 
+  box = section('Memory tuning');
+  const tune = await api(`/api/postgres/${name}/tuning`).catch(() => null);
+  if (tune) {
+    const suggest = Math.round(tune.hostMemory * 0.25 / 1048576);
+    box.append(el('p', `shared_buffers is the memory PostgreSQL uses to cache data. A common starting point is about 25% of the RAM it can use${tune.hostMemory ? ` (about ${suggest} MB on this ${fmtBytes(tune.hostMemory)} server, less if other apps share it)` : ''}. Leave empty for the default (128MB).`, { className: 'hint' }));
+    const trow = el('form', '', { className: 'row' });
+    const sb = el('input', '', { placeholder: 'e.g. 512MB or 1GB', value: tune.sharedBuffers, size: 16, 'aria-label': 'shared_buffers' });
+    const tstat = el('p', '', { className: 'hint' });
+    trow.append(sb, el('button', 'Apply', { className: 'primary', type: 'submit' }));
+    trow.onsubmit = guard(async (e) => {
+      e.preventDefault();
+      if (!confirm('Applying recreates the database container: connections drop for a short time while it restarts (data is kept). Continue?')) return;
+      tstat.textContent = 'Applying... this can take a minute.';
+      await api(`/api/postgres/${name}/tuning`, { method: 'PUT', body: JSON.stringify({ sharedBuffers: sb.value }) });
+      refresh();
+    });
+    box.append(trow, tstat);
+    if (tune.options) box.append(el('p', `Current config options: ${tune.options}`, { className: 'hint' }));
+  } else box.append(el('p', 'Tuning is not available for this database.', { className: 'hint' }));
+
   box = section('Backup & restore');
   const file = el('input', '', { type: 'file' }), brow = el('div', '', { className: 'row' });
   brow.append(el('a', 'Download dump', { href: `/api/postgres/${name}/export`, className: 'btn' }));
