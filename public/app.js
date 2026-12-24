@@ -505,6 +505,7 @@ async function showApp(name) {
   tile('Auto deploy', ad.config ? el('strong', `${ad.config.branch}`) : el('strong', 'off'));
   tile('Env variables', el('strong', String(Object.keys(config).length)));
   panels.overview.prepend(summary);
+  internalCard(card('overview', 'Internal address'), name);
   usageCard(card('overview', 'Resource usage'), name);
   deploymentsCard(card('overview', 'Deployments'), name, ad.source, info.report.Deployed === 'false', refresh);
 }
@@ -539,6 +540,20 @@ function usageChart(points, from, to, key, fmt, color) {
     const t = add('title', {}, ''); t.textContent = `Peak ${fmt(pk[key])} at ${new Date(pk.t).toLocaleTimeString()}`;
   }
   return { svg, peak: pts.length ? Math.max(...pts.map((p) => p[key])) : null };
+}
+
+// How other apps reach this one over a shared docker network (no public domain needed)
+function internalCard(box, name) {
+  const body = el('div', '', { className: 'hint' });
+  box.append(body);
+  api(`/api/apps/${name}/internal`).then((d) => {
+    body.replaceChildren();
+    const row = el('div', '', { className: 'row' }), url = `http://${d.host}:${d.ports[0]}`;
+    row.append(el('code', url, { className: 'dsn' }), copyButton(url));
+    body.append(row, el('p', d.networks.length
+      ? `Reachable from apps on the same network (attached: ${d.networks.join(', ')}). Also available as ${d.container}.`
+      : 'Not attached to any custom network yet, so other apps cannot reach it by this name. Attach it on the Networks tab and restart.', { className: 'hint' }));
+  }).catch((e) => { body.textContent = `Unavailable: ${e.message}`; });
 }
 
 function usageCard(box, name, url = `/api/apps/${name}/usage`, alive = () => currentApp === name) {
