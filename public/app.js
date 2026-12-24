@@ -159,6 +159,18 @@ async function readStream(r, log) {
   return m ? JSON.parse(m[1]) : { ok: false, error: 'Connection lost before the migration finished' };
 }
 
+// .env text for export; values that would not survive a plain KEY=value line are written as JSON-quoted strings (parseEnvText reads them back)
+function envToText(config, format) {
+  if (format === 'json') return JSON.stringify(config, null, 2) + '\n';
+  return Object.entries(config).map(([k, v]) => `${k}=${/[\r\n]|^\s|\s$|^["']|["']$/.test(v) ? JSON.stringify(v) : v}`).join('\n') + '\n';
+}
+async function copyToClipboard(text) {
+  try { await navigator.clipboard.writeText(text); } catch {
+    const ta = el('textarea', '', { value: text }); document.body.append(ta); ta.select();
+    const ok = document.execCommand('copy'); ta.remove(); if (!ok) throw new Error('Could not copy to the clipboard');
+  }
+}
+
 function parseEnvText(text, lenient = false) {
   text = text.trim();
   if (!text) throw new Error('Paste JSON or KEY=value lines first');
@@ -174,7 +186,8 @@ function parseEnvText(text, lenient = false) {
     const i = line.indexOf('=');
     if (i < 1) { if (lenient) continue; throw new Error(`Cannot parse line: ${raw}`); }
     let v = line.slice(i + 1).trim();
-    if (/^(".*"|'.*')$/.test(v)) v = v.slice(1, -1);
+    if (/^".*"$/.test(v)) { try { v = JSON.parse(v); } catch { v = v.slice(1, -1); } }
+    else if (/^'.*'$/.test(v)) v = v.slice(1, -1);
     vars[line.slice(0, i).trim()] = v;
   }
   return vars;
@@ -408,10 +421,7 @@ async function showApp(name) {
     const toggle = el('button', 'Show', { type: 'button', onclick: () => { shown = !shown; vtext.textContent = shown ? v : '••••••••'; toggle.textContent = shown ? 'Hide' : 'Show'; } });
     vc.append(vtext);
     const copy = el('button', 'Copy', { type: 'button', onclick: guard(async () => {
-      try { await navigator.clipboard.writeText(v); } catch {
-        const ta = el('textarea', '', { value: v }); document.body.append(ta); ta.select();
-        const ok = document.execCommand('copy'); ta.remove(); if (!ok) throw new Error('Could not copy to the clipboard');
-      }
+      await copyToClipboard(v);
       copy.textContent = 'Copied'; setTimeout(() => { copy.textContent = 'Copy'; }, 1500);
     }) });
     const edit = el('button', 'Edit', { type: 'button', onclick: () => { ki.value = k; vi.value = v; vi.focus(); form.scrollIntoView({ block: 'center' }); } });
@@ -442,6 +452,22 @@ async function showApp(name) {
     refresh();
   });
   box.append(bform);
+  box.append(el('h4', 'Export'));
+  const xrow = el('div', '', { className: 'row' });
+  const xfmt = el('select', '');
+  xfmt.append(el('option', '.env (KEY=value)', { value: 'env' }), el('option', 'JSON', { value: 'json' }));
+  const xcopy = el('button', 'Copy all', { type: 'button', onclick: guard(async () => {
+    await copyToClipboard(envToText(config, xfmt.value));
+    xcopy.textContent = 'Copied'; setTimeout(() => { xcopy.textContent = 'Copy all'; }, 1500);
+  }) });
+  const xsave = el('button', 'Save to file', { type: 'button', onclick: () => {
+    const json = xfmt.value === 'json';
+    const a = el('a', '', { href: URL.createObjectURL(new Blob([envToText(config, xfmt.value)], { type: json ? 'application/json' : 'text/plain' })), download: json ? `${name}-env.json` : `${name}.env` });
+    document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } });
+  xrow.append(xfmt, xcopy, xsave);
+  box.append(xrow, el('p', Object.keys(config).length ? 'Exports every variable of this app with its real value, including secrets, so keep the file private. The .env file can be imported again with Bulk import.' : 'No variables to export yet.', { className: 'hint' }));
+  if (!Object.keys(config).length) [xcopy, xsave].forEach((b) => { b.disabled = true; b.dataset.keepDisabled = '1'; });
 
   box = card('logs', 'Logs');
   const logs = el('pre', '');
