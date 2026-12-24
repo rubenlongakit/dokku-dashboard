@@ -536,13 +536,16 @@ function usageCard(box, name) {
   const bar = el('div', '', { className: 'row' });
   const body = el('div', '');
   for (const r of RANGES) {
-    const b = el('button', r[0], { type: 'button', className: r === range ? 'primary' : '', onclick: () => { range = r; for (const c of bar.children) c.className = c.textContent === r[0] ? 'primary' : ''; draw(); } });
+    const b = el('button', r[0], { type: 'button', className: r === range ? 'primary' : '', onclick: () => { range = r; for (const c of bar.children) if (c !== reloadBtn) c.className = c.textContent === r[0] ? 'primary' : ''; draw(); } });
     bar.append(b);
   }
+  const reloadBtn = el('button', 'Refresh', { type: 'button', title: 'Reload the graphs only', onclick: async () => { reloadBtn.disabled = true; await load().catch(() => {}); reloadBtn.disabled = false; } });
+  bar.append(reloadBtn);
   box.append(bar, body);
   let data = { points: [] };
   const fmtCpu = (v) => `${v.toFixed(v < 10 ? 1 : 0)}%`;
   const draw = () => {
+    body.style.minHeight = `${body.offsetHeight}px`;
     body.replaceChildren();
     if (data.error && !data.points.length) { body.append(el('p', `Usage data unavailable: ${data.error}`, { className: 'hint' })); return; }
     if (!data.points.length) { body.append(el('p', 'No samples yet. The dashboard samples every 15 seconds; check back in a minute (the app must be running).', { className: 'hint' })); return; }
