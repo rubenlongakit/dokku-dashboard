@@ -328,7 +328,8 @@ app.get('/api/apps/:name/info', validApp, wrap(async (req, res) => {
 }));
 
 app.post('/api/apps/:name/:action(restart|stop|start|rebuild)', validApp, wrap(async (req, res) => {
-  await dokku([`ps:${req.params.action}`, req.params.name]);
+  // Rebuilds and restarts of big apps can take minutes
+  await dokku([`ps:${req.params.action}`, req.params.name], undefined, { timeout: 15 * 60 * 1000 });
   res.json({ ok: true });
 }));
 
