@@ -870,6 +870,13 @@ const saveAuto = (data) => fs.writeFileSync(DATA_FILE, JSON.stringify(data, null
 const running = new Set();
 const rerun = new Set();
 
+async function runPredeploy(name, write) {
+  const pre = (loadBuild()[name] || {}).predeploy;
+  if (!pre || !validCommand(pre)) return;
+  write(`\n-----> Pre-deploy command: ${pre}\n`);
+  await dokkuStream(['run', name, ...pre.split(' ')], write, 10 * 60 * 1000);
+}
+
 async function deployApp(name, trigger = 'push') {
   const cfg = loadAuto()[name];
   if (!cfg) return;
@@ -878,6 +885,7 @@ async function deployApp(name, trigger = 'push') {
   try {
     if (cfg.private && GITHUB_TOKEN) await dokku(['git:auth', 'github.com', cfg.repo.split('/')[0], GITHUB_TOKEN]);
     await dokkuStream(['git:sync', '--build', name, `https://github.com/${cfg.repo}.git`, cfg.branch], (t) => runWrite(run, t));
+    await runPredeploy(name, (t) => runWrite(run, t));
     result.ok = true;
   } catch (e) {
     result.ok = false; result.error = e.message.slice(-600);
@@ -976,6 +984,7 @@ app.post('/api/apps/:name/redeploy', validApp, wrap(async (req, res) => {
     if (src.private) await dokku(['git:auth', 'github.com', src.repo.split('/')[0], GITHUB_TOKEN]);
     both(`\n-----> Deploying ${src.repo}@${src.branch}\n`);
     await dokkuStream(['git:sync', '--build', name, `https://github.com/${src.repo}.git`, src.branch], both);
+    await runPredeploy(name, both);
     result.ok = true;
   } catch (e) {
     result.ok = false; result.error = e.message.slice(-600);
@@ -1034,6 +1043,44 @@ app.post('/api/apps/:name/migrate', validApp, wrap(async (req, res) => {
   migrating.delete(name);
   write(`\n::RESULT::${JSON.stringify(result)}\n`);
   res.end();
+}));
+
+// --- Build settings (Render-style): root directory, build/start command, pre-deploy command ---
+// Root -> builder build-dir. Build/start -> Nixpacks NIXPACKS_BUILD_CMD / NIXPACKS_START_CMD (the app is switched to the Nixpacks builder).
+// Pre-deploy -> `dokku run` in a one-off container after the build, before the deploy is marked successful.
+const BUILD_FILE = path.join(path.dirname(DATA_FILE), 'buildsettings.json');
+const loadBuild = () => { try { return JSON.parse(fs.readFileSync(BUILD_FILE, 'utf8')); } catch { return {}; } };
+const saveBuild = (data) => fs.writeFileSync(BUILD_FILE, JSON.stringify(data, null, 2), { mode: 0o600 });
+const DEFAULT_BUILD_CMD = 'pip install -r requirements.txt', DEFAULT_START_CMD = 'gunicorn app:app';
+const ROOT_RE = /^[A-Za-z0-9_.@+-]+(\/[A-Za-z0-9_.@+-]+)*$/;
+const SHELL_CMD_RE = /^[^\x00-\x1f\x7f]{1,500}$/;
+
+app.get('/api/apps/:name/build-settings', validApp, wrap(async (req, res) => {
+  const saved = loadBuild()[req.params.name], b = saved || { build: DEFAULT_BUILD_CMD, start: DEFAULT_START_CMD };
+  res.json({ root: b.root || '', build: b.build || '', start: b.start || '', predeploy: b.predeploy || '', isDefault: !saved });
+}));
+
+app.put('/api/apps/:name/build-settings', validApp, wrap(async (req, res) => {
+  const name = req.params.name, body = req.body || {};
+  const v = {};
+  for (const k of ['root', 'build', 'start', 'predeploy']) v[k] = String(body[k] || '').trim();
+  v.root = v.root.replace(/^\.?\/+|\/+$/g, '');
+  if (v.root && (!ROOT_RE.test(v.root) || v.root.split('/').includes('..'))) return res.status(400).json({ error: 'Invalid root directory: use a relative path like apps/web' });
+  for (const k of ['build', 'start']) if (v[k] && !SHELL_CMD_RE.test(v[k])) return res.status(400).json({ error: `Invalid ${k} command` });
+  if (v.predeploy && !validCommand(v.predeploy)) return res.status(400).json({ error: 'Invalid pre-deploy command: use plain words only, e.g. npm run migrate:prod (no quotes, pipes or &&)' });
+  const data = loadBuild(), prev = data[name] || {};
+  await dokku(['builder:set', name, 'build-dir', ...(v.root ? [v.root] : [])]);
+  const set = [], unset = [];
+  (v.build ? set : unset).push(...(v.build ? [`NIXPACKS_BUILD_CMD=${v.build}`] : ['NIXPACKS_BUILD_CMD']));
+  (v.start ? set : unset).push(...(v.start ? [`NIXPACKS_START_CMD=${v.start}`] : ['NIXPACKS_START_CMD']));
+  const nix = !!(v.build || v.start);
+  if (set.length) await dokku(['config:set', '--no-restart', name, ...set]);
+  if (unset.length) await dokku(['config:unset', '--no-restart', name, ...unset]);
+  if (nix) await dokku(['builder:set', name, 'selected', 'nixpacks']);
+  else if (prev.nixpacks) await dokku(['builder:set', name, 'selected']);
+  data[name] = { ...v, nixpacks: nix };
+  saveBuild(data);
+  res.json({ ...v, note: 'Saved. Applies from the next deploy.' });
 }));
 
 // --- Self-update (git pull) ---

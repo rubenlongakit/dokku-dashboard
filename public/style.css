@@ -136,3 +136,7 @@ form.row .full{flex:1 1 100%;margin:.2rem 0 0}
 .path-lists h4{margin:.2rem 0 .4rem}
 .path-lists textarea{width:100%;box-sizing:border-box;font-family:ui-monospace,monospace;font-size:.85rem}
 .path-lists .row{margin-top:.5rem}
+
+.bs-form{display:grid;gap:.6rem;max-width:34rem}
+.field.wide input{width:100%;box-sizing:border-box;font-family:ui-monospace,monospace;font-size:.85rem}
+.bs-form button{justify-self:start}
