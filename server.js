@@ -761,6 +761,48 @@ app.post('/api/postgres/:svc/unlink', validSvc, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// --- Docker networks: create them and attach apps (network:set <app> attach-post-create) ---
+const BUILTIN_NETWORKS = ['bridge', 'host', 'none'];
+const appNetworks = async (appName) =>
+  (await dokku(['network:report', appName, '--network-attach-post-create']).catch(() => '')).split(/[\s,]+/).filter(Boolean);
+const validNet = (req, res, next) =>
+  SVC_RE.test(req.params.net) ? next() : res.status(400).json({ error: 'Invalid network name' });
+
+app.get('/api/networks', wrap(async (req, res) => {
+  const [nets, apps] = await Promise.all([
+    dokku(['network:list']),
+    dokku(['apps:list']).then((o) => lines(o).filter((l) => !l.startsWith('=====>') && APP_RE.test(l))),
+  ]);
+  const attached = Object.fromEntries(await Promise.all(apps.map(async (a) => [a, await appNetworks(a)])));
+  res.json(lines(nets).filter((l) => !l.startsWith('=====>') && SVC_RE.test(l)).map((name) => ({
+    name, builtin: BUILTIN_NETWORKS.includes(name), apps: apps.filter((a) => attached[a].includes(name)),
+  })));
+}));
+
+app.post('/api/networks', wrap(async (req, res) => {
+  const name = String(req.body.name || '');
+  if (!SVC_RE.test(name)) return res.status(400).json({ error: 'Invalid network name' });
+  await dokku(['network:create', name]);
+  res.status(201).json({ name });
+}));
+
+app.delete('/api/networks/:net', validNet, wrap(async (req, res) => {
+  if (BUILTIN_NETWORKS.includes(req.params.net)) return res.status(400).json({ error: 'Built-in networks cannot be deleted' });
+  await dokku(['network:destroy', req.params.net, '--force']);
+  res.status(204).end();
+}));
+
+// Attaching only takes effect when the app's containers are recreated, so the app can be restarted right away
+app.post('/api/networks/:net/:action(attach|detach)', validNet, wrap(async (req, res) => {
+  const appName = String(req.body.app || '');
+  if (!APP_RE.test(appName)) return res.status(400).json({ error: 'Invalid app name' });
+  const net = req.params.net, current = await appNetworks(appName);
+  const next = req.params.action === 'attach' ? [...new Set([...current, net])] : current.filter((n) => n !== net);
+  await dokku(['network:set', appName, 'attach-post-create', ...(next.length ? [next.join(' ')] : [])]);
+  if (req.body.restart) await dokku(['ps:restart', appName], undefined, { timeout: 15 * 60 * 1000 });
+  res.json({ ok: true, restarted: !!req.body.restart });
+}));
+
 // --- Redis (dokku-redis plugin): same shape as PostgreSQL; linking an app sets REDIS_URL ---
 app.get('/api/redis', wrap(async (req, res) => {
   const names = lines(await dokku(['redis:list'])).filter((l) => !l.startsWith('=====>') && SVC_RE.test(l));

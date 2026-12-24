@@ -809,6 +809,41 @@ const loadDbs = guard(async () => {
 });
 $('dbForm').onsubmit = guard(async (e) => { e.preventDefault(); await post('/api/postgres', { name: $('dbName').value }); e.target.reset(); loadDbs(); });
 
+// --- Networks: create docker networks and attach apps to them ---
+const loadNetworks = guard(async () => {
+  const grid = $('netList'); grid.replaceChildren(loadingNode());
+  const [list, apps] = await Promise.all([api('/api/networks'), api('/api/apps')]);
+  grid.replaceChildren();
+  for (const n of list) {
+    const card = el('div', '', { className: 'db-card' }), top = el('div', '', { className: 'db-top' });
+    top.append(el('strong', n.name, { className: 'db-name' }));
+    if (n.builtin) top.append(el('span', 'built-in', { className: 'badge' }));
+    card.append(top);
+    if (n.builtin) { grid.append(card); continue; }
+    const restart = el('input', '', { type: 'checkbox', checked: true }), chips = el('div', '', { className: 'chips' });
+    if (!n.apps.length) chips.append(el('span', 'no apps attached', { className: 'hint' }));
+    for (const a of n.apps) {
+      const chip = el('span', a, { className: 'chip' });
+      chip.append(el('button', '\u00d7', { className: 'chip-x', title: `Detach ${a}`, onclick: guard(async () => { await post(`/api/networks/${n.name}/detach`, { app: a, restart: restart.checked }); loadNetworks(); }) }));
+      chips.append(chip);
+    }
+    card.append(chips);
+    const free = apps.filter((a) => !n.apps.includes(a));
+    if (free.length) {
+      const sel = el('select', ''), row = el('div', '', { className: 'row' });
+      for (const a of free) sel.append(el('option', a, { value: a }));
+      row.append(sel, el('button', 'Attach', { onclick: guard(async () => { await post(`/api/networks/${n.name}/attach`, { app: sel.value, restart: restart.checked }); loadNetworks(); }) }));
+      card.append(row);
+    }
+    const lbl = el('label', '', { className: 'hint' });
+    lbl.append(restart, ' Restart the app to apply');
+    card.append(lbl, el('div', '', { className: 'toolbar' }));
+    card.lastChild.append(el('button', 'Delete', { onclick: guard(async () => { if (confirm(`Delete network ${n.name}?`)) { await api(`/api/networks/${n.name}`, { method: 'DELETE' }); loadNetworks(); } }) }));
+    grid.append(card);
+  }
+});
+$('netForm').onsubmit = guard(async (e) => { e.preventDefault(); await post('/api/networks', { name: $('netName').value }); e.target.reset(); loadNetworks(); });
+
 // --- Redis (dokku-redis): create, link to any app (sets REDIS_URL), expose, restart, logs ---
 const loadRedis = guard(async () => {
   const grid = $('redisList'); grid.replaceChildren(loadingNode());
@@ -921,7 +956,7 @@ $('appForm').onsubmit = guard(async (e) => { e.preventDefault(); await api('/api
 $('keyForm').onsubmit = guard(async (e) => { e.preventDefault(); await api('/api/keys', { method: 'POST', body: JSON.stringify({ name: $('keyName').value, key: $('keyValue').value }) }); e.target.reset(); loadKeys(); });
 
 let benchTimer;
-const TABS = ['apps', 'databases', 'redis', 'keys', 'server', 'benchmark'];
+const TABS = ['apps', 'databases', 'redis', 'networks', 'keys', 'server', 'benchmark'];
 
 async function showNewApp() {
   const box = $('page'); box.replaceChildren(backButton('apps', 'apps'), el('h3', 'Create app from GitHub'));
@@ -1131,12 +1166,12 @@ function route() {
   page.hidden = true;
   $('tabs').hidden = false;
   selectTab(h);
-  if (onPage) { onPage = false; loadApps(); loadDbs(); loadRedis(); }
+  if (onPage) { onPage = false; loadApps(); loadDbs(); loadRedis(); loadNetworks(); }
 }
 window.addEventListener('hashchange', route);
 route();
 
-loadApps(); loadKeys(); loadDbs(); loadRedis();
+loadApps(); loadKeys(); loadDbs(); loadRedis(); loadNetworks();
 
 // --- Benchmark tab ---
 const fmtRate = (mbps) => mbps >= 1000 ? `${(mbps / 1024).toFixed(2)} GB/s` : `${mbps.toFixed(0)} MB/s`;
