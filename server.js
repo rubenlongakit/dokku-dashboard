@@ -90,8 +90,8 @@ function pathMatches(file, pattern) {
   const dir = p.replace(/\/+$/, '');
   return file === dir || file.startsWith(dir + '/');
 }
-const watched = (file, patterns) => {
-  const inc = patterns.filter((x) => !x.startsWith('!')), exc = patterns.filter((x) => x.startsWith('!')).map((x) => x.slice(1));
+const watched = (file, patterns, ignore = []) => {
+  const inc = patterns.filter((x) => !x.startsWith('!')), exc = [...patterns.filter((x) => x.startsWith('!')).map((x) => x.slice(1)), ...ignore];
   return (!inc.length || inc.some((x) => pathMatches(file, x))) && !exc.some((x) => pathMatches(file, x));
 };
 // Changed files of a push, or null when GitHub did not list them all (no commits, or the 20-commit cap), in which case we deploy to be safe
@@ -116,8 +116,8 @@ app.post('/api/webhooks/github', express.raw({ type: '*/*', limit: '5mb' }), (re
   const targets = Object.entries(loadAuto()).filter(([, c]) => c.repo.toLowerCase() === repo && c.branch === branch).map(([n]) => n);
   const files = changedFiles(payload), cfgs = loadAuto(), skipped = [], deploying = [];
   for (const n of targets) {
-    const paths = cfgs[n].paths || [];
-    if (paths.length && files && !files.some((f) => watched(f, paths))) {
+    const paths = cfgs[n].paths || [], ignore = cfgs[n].ignore || [];
+    if ((paths.length || ignore.length) && files && !files.some((f) => watched(f, paths, ignore))) {
       cfgs[n].lastSkip = { at: new Date().toISOString(), files: files.length };
       skipped.push(n);
     } else { deploying.push(n); queueDeploy(n); }
@@ -912,7 +912,7 @@ app.put('/api/apps/:name/autodeploy', wrap(async (req, res) => {
   let isPrivate = false;
   if (GITHUB_TOKEN) isPrivate = !!(await gh(`/repos/${repo}`)).private;
   const data = loadAuto();
-  data[name] = { repo, branch, private: isPrivate, last: (data[name] || {}).last, paths: (data[name] || {}).paths || [], lastSkip: (data[name] || {}).lastSkip, webhook: await ensureWebhook(repo) };
+  data[name] = { repo, branch, private: isPrivate, last: (data[name] || {}).last, paths: (data[name] || {}).paths || [], ignore: (data[name] || {}).ignore || [], lastSkip: (data[name] || {}).lastSkip, webhook: await ensureWebhook(repo) };
   saveAuto(data);
   res.json(data[name]);
 }));
@@ -921,13 +921,15 @@ const WATCH_RE = /^!?[A-Za-z0-9_.@+\-*\/ ]{1,200}$/;
 app.put('/api/apps/:name/autodeploy/paths', wrap(async (req, res) => {
   const name = req.params.name, data = loadAuto();
   if (!APP_RE.test(name) || !data[name]) return res.status(404).json({ error: 'Auto deploy is not enabled for this app' });
-  const paths = [...new Set((Array.isArray(req.body.paths) ? req.body.paths : []).map((x) => String(x).trim()).filter(Boolean))];
-  if (paths.length > 50) return res.status(400).json({ error: 'At most 50 paths' });
-  const bad = paths.find((x) => !WATCH_RE.test(x) || x.includes('..'));
+  const clean = (v) => [...new Set((Array.isArray(v) ? v : []).map((x) => String(x).trim()).filter(Boolean))];
+  const paths = clean(req.body.paths), ignore = clean(req.body.ignore).map((x) => x.replace(/^!/, ''));
+  if (paths.length > 50 || ignore.length > 50) return res.status(400).json({ error: 'At most 50 patterns per list' });
+  const bad = [...paths, ...ignore].find((x) => !WATCH_RE.test(x) || x.includes('..'));
   if (bad) return res.status(400).json({ error: `Invalid path: ${bad}` });
   data[name].paths = paths;
+  data[name].ignore = ignore;
   saveAuto(data);
-  res.json({ ok: true, paths });
+  res.json({ ok: true, paths, ignore });
 }));
 
 // Top-level files and folders of the repo, offered as suggestions for the watch list
