@@ -530,7 +530,7 @@ function usageChart(points, from, to, key, fmt, color) {
   return { svg, peak: pts.length ? Math.max(...pts.map((p) => p[key])) : null };
 }
 
-function usageCard(box, name) {
+function usageCard(box, name, url = `/api/apps/${name}/usage`, alive = () => currentApp === name) {
   const RANGES = [['1h', 3600e3], ['6h', 6 * 3600e3], ['24h', 24 * 3600e3]];
   let range = RANGES[0];
   const bar = el('div', '', { className: 'row' });
@@ -557,10 +557,10 @@ function usageCard(box, name) {
       body.append(h, svg);
     }
   };
-  const load = async () => { data = await api(`/api/apps/${name}/usage`); draw(); };
+  const load = async () => { data = await api(url); draw(); };
   load().catch(() => {});
   const timer = setInterval(() => {
-    if (!box.isConnected || currentApp !== name) return clearInterval(timer);
+    if (!box.isConnected || !alive()) return clearInterval(timer);
     if (!document.hidden) load().catch(() => {});
   }, 30000);
 }
@@ -867,6 +867,9 @@ async function showRedis(name) {
   box = section('Link to an app');
   const free = apps.filter((a) => !me.apps.includes(a));
   box.append(free.length ? redisLinkRow(name, free, refresh) : el('p', apps.length ? 'Every app is already linked.' : 'No apps yet.', { className: 'hint' }));
+
+  box = section('Resource usage');
+  usageCard(box, name, `/api/redis/${name}/usage`, () => location.hash === `#redis/${name}`);
 
   box = section('Actions');
   const port = el('input', '', { placeholder: 'host port (optional)', inputMode: 'numeric' }), arow = el('div', '', { className: 'row' });

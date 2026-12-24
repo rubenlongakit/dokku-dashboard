@@ -1244,8 +1244,10 @@ async function sampleUsage() {
   const per = {};
   for (const l of lines(out)) {
     const [cname, cpu, mem] = l.split('\t');
-    const app = (cname || '').split('.')[0];
-    if (!cname.includes('.') || !APP_RE.test(app)) continue; // dokku containers are <app>.<process>.<n>
+    let app = (cname || '').split('.')[0];
+    const redis = /^dokku\.redis\.([a-z0-9][a-z0-9_-]*)$/.exec(cname || ''); // dokku-redis containers are dokku.redis.<service>
+    if (redis) app = `redis:${redis[1]}`;
+    else if (!cname.includes('.') || !APP_RE.test(app)) continue; // dokku containers are <app>.<process>.<n>
     const e = per[app] || (per[app] = { cpu: 0, mem: 0 });
     e.cpu += parseFloat(cpu) || 0;
     e.mem += toBytes((mem || '').split('/')[0]);
@@ -1275,6 +1277,10 @@ process.on('SIGTERM', () => { try { fs.writeFileSync(USAGE_FILE, JSON.stringify(
 
 app.get('/api/apps/:name/usage', validApp, wrap(async (req, res) => {
   res.json({ error: usageError, points: usage[req.params.name] || [] });
+}));
+
+app.get('/api/redis/:svc/usage', validSvc, wrap(async (req, res) => {
+  res.json({ error: usageError, points: usage[`redis:${req.params.svc}`] || [] });
 }));
 
 app.listen(PORT, () => console.log(`dokku-dashboard listening on ${PORT}`));
