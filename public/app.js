@@ -789,6 +789,96 @@ const loadDbs = guard(async () => {
 });
 $('dbForm').onsubmit = guard(async (e) => { e.preventDefault(); await post('/api/postgres', { name: $('dbName').value }); e.target.reset(); loadDbs(); });
 
+// --- Redis (dokku-redis): create, link to any app (sets REDIS_URL), expose, restart, logs ---
+const loadRedis = guard(async () => {
+  const grid = $('redisList'); grid.replaceChildren(loadingNode());
+  const [list, apps] = await Promise.all([api('/api/redis').catch((e) => ({ unavailable: e.message })), api('/api/apps')]);
+  grid.replaceChildren();
+  if (list.unavailable) {
+    grid.append(el('p', `Redis is not available: ${list.unavailable}`, { className: 'empty' }), el('pre', 'sudo dokku plugin:install https://github.com/dokku/dokku-redis.git redis'));
+    return;
+  }
+  if (!list.length) grid.append(el('p', 'No Redis instances yet. Create one above.', { className: 'empty' }));
+  for (const r of list) {
+    const card = el('div', '', { className: 'db-card' }), top = el('div', '', { className: 'db-top' });
+    top.append(el('strong', r.name, { className: 'db-name' }), dbBadge(r.status));
+    card.append(top);
+    if (r.version) card.append(el('div', r.version + (r.exposed ? ` \u00b7 exposed on ${r.exposed}` : ''), { className: 'hint' }));
+    card.append(redisChips(r, loadRedis));
+    const free = apps.filter((a) => !r.apps.includes(a));
+    if (free.length) card.append(redisLinkRow(r.name, free, loadRedis));
+    const foot = el('div', '', { className: 'toolbar' });
+    foot.append(el('button', 'Manage', { className: 'primary', onclick: () => { location.hash = `redis/${r.name}`; } }),
+      el('button', 'Delete', { onclick: guard(async () => { if (confirm(`Destroy Redis ${r.name} and its data?`)) { await api(`/api/redis/${r.name}`, { method: 'DELETE' }); loadRedis(); } }) }));
+    card.append(foot);
+    grid.append(card);
+  }
+});
+$('redisForm').onsubmit = guard(async (e) => { e.preventDefault(); await post('/api/redis', { name: $('redisName').value }); e.target.reset(); loadRedis(); });
+function redisChips(r, reload) {
+  const chips = el('div', '', { className: 'chips' });
+  if (!r.apps.length) chips.append(el('span', 'not linked', { className: 'hint' }));
+  for (const a of r.apps) {
+    const chip = el('span', a, { className: 'chip' });
+    chip.append(el('button', '\u00d7', { className: 'chip-x', title: `Unlink ${a}`, onclick: guard(async () => { if (confirm(`Unlink ${r.name} from ${a}?`)) { await post(`/api/redis/${r.name}/unlink`, { app: a }); reload(); } }) }));
+    chips.append(chip);
+  }
+  return chips;
+}
+function redisLinkRow(svc, free, reload) {
+  const sel = el('select', ''), row = el('div', '', { className: 'row' });
+  for (const a of free) sel.append(el('option', a, { value: a }));
+  row.append(sel, el('button', 'Link', { title: 'Sets REDIS_URL on the app and restarts it', onclick: guard(async () => { await post(`/api/redis/${svc}/link`, { app: sel.value }); reload(); }) }));
+  return row;
+}
+async function showRedis(name) {
+  const [info, all, apps] = await Promise.all([api(`/api/redis/${name}`), api('/api/redis').catch(() => []), api('/api/apps').catch(() => [])]);
+  const me = all.find((d) => d.name === name) || { name, apps: [] };
+  const page = $('page');
+  page.replaceChildren(backButton('redis', 'Redis'));
+  const refresh = () => guard(() => showRedis(name))();
+  const section = (title) => { const c = el('div', '', { className: 'section' }); c.append(el('h4', title)); page.append(c); return c; };
+  const head = el('div', '', { className: 'app-head' }), title = el('div', '', { className: 'app-title' });
+  title.append(el('h3', name), dbBadge(info.Status || 'unknown'));
+  head.append(title, redisChips(me, refresh));
+  page.append(head);
+
+  let box = section('Connection');
+  const dsn = info.Dsn || '', mask = (d) => d.replace(/:[^:@/]+@/, ':\u2022\u2022\u2022\u2022\u2022\u2022@');
+  if (dsn) {
+    const shown = el('code', mask(dsn), { className: 'dsn' }), row = el('div', '', { className: 'row' });
+    let visible = false;
+    row.append(shown, el('button', 'Show', { onclick: (e) => { visible = !visible; shown.textContent = visible ? dsn : mask(dsn); e.target.textContent = visible ? 'Hide' : 'Show'; } }), copyButton(dsn));
+    box.append(row, el('p', 'Linking this Redis to an app sets REDIS_URL automatically.', { className: 'hint' }));
+  }
+  const table = el('table', '');
+  for (const [k, v] of Object.entries(info)) { if (k === 'Dsn') continue; const tr = el('tr', ''); tr.append(el('td', k), el('td', v)); table.append(tr); }
+  box.append(table);
+
+  box = section('Link to an app');
+  const free = apps.filter((a) => !me.apps.includes(a));
+  box.append(free.length ? redisLinkRow(name, free, refresh) : el('p', apps.length ? 'Every app is already linked.' : 'No apps yet.', { className: 'hint' }));
+
+  box = section('Actions');
+  const port = el('input', '', { placeholder: 'host port (optional)', inputMode: 'numeric' }), arow = el('div', '', { className: 'row' });
+  arow.append(port,
+    el('button', 'Expose', { onclick: guard(async () => { await post(`/api/redis/${name}/expose`, port.value ? { port: port.value } : {}); refresh(); }) }),
+    el('button', 'Unexpose', { onclick: guard(async () => { await post(`/api/redis/${name}/unexpose`); refresh(); }) }),
+    el('button', 'Restart', { onclick: guard(async () => { await post(`/api/redis/${name}/restart`); refresh(); }) }));
+  box.append(arow, el('p', 'Expose publishes Redis on a host port so it is reachable from outside; make sure a firewall protects it.', { className: 'hint' }));
+
+  box = section('Logs');
+  const logs = el('pre', '', { className: 'log' });
+  box.append(el('button', 'Refresh last 100 lines', { onclick: guard(async () => { logs.textContent = await (await fetch(`/api/redis/${name}/logs?num=100`)).text(); }) }), logs);
+
+  box = section('Danger zone');
+  box.append(el('button', 'Destroy Redis', { onclick: guard(async () => {
+    if (!confirm(`Destroy Redis ${name} and all its data?`)) return;
+    await api(`/api/redis/${name}`, { method: 'DELETE' });
+    location.hash = 'redis';
+  }) }));
+}
+
 const loadKeys = guard(async () => {
   const ul = $('keys'); ul.replaceChildren(loadingNode('li'));
   const keys = await api('/api/keys');
@@ -808,7 +898,7 @@ $('appForm').onsubmit = guard(async (e) => { e.preventDefault(); await api('/api
 $('keyForm').onsubmit = guard(async (e) => { e.preventDefault(); await api('/api/keys', { method: 'POST', body: JSON.stringify({ name: $('keyName').value, key: $('keyValue').value }) }); e.target.reset(); loadKeys(); });
 
 let benchTimer;
-const TABS = ['apps', 'databases', 'keys', 'server', 'benchmark'];
+const TABS = ['apps', 'databases', 'redis', 'keys', 'server', 'benchmark'];
 
 async function showNewApp() {
   const box = $('page'); box.replaceChildren(backButton('apps', 'apps'), el('h3', 'Create app from GitHub'));
@@ -1003,7 +1093,7 @@ function route() {
   const [kind, ...rest] = h.split('/');
   const arg = rest.join('/');
   const page = $('page');
-  const view = h === 'new-app' ? showNewApp : kind === 'app' && arg ? () => showApp(arg) : kind === 'db' && arg ? () => showDb(arg) : null;
+  const view = h === 'new-app' ? showNewApp : kind === 'app' && arg ? () => showApp(arg) : kind === 'db' && arg ? () => showDb(arg) : kind === 'redis' && arg ? () => showRedis(arg) : null;
   $('err').hidden = true;
   if (view) {
     onPage = true;
@@ -1018,12 +1108,12 @@ function route() {
   page.hidden = true;
   $('tabs').hidden = false;
   selectTab(h);
-  if (onPage) { onPage = false; loadApps(); loadDbs(); }
+  if (onPage) { onPage = false; loadApps(); loadDbs(); loadRedis(); }
 }
 window.addEventListener('hashchange', route);
 route();
 
-loadApps(); loadKeys(); loadDbs();
+loadApps(); loadKeys(); loadDbs(); loadRedis();
 
 // --- Benchmark tab ---
 const fmtRate = (mbps) => mbps >= 1000 ? `${(mbps / 1024).toFixed(2)} GB/s` : `${mbps.toFixed(0)} MB/s`;

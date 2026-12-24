@@ -730,6 +730,56 @@ app.post('/api/postgres/:svc/unlink', validSvc, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// --- Redis (dokku-redis plugin): same shape as PostgreSQL; linking an app sets REDIS_URL ---
+app.get('/api/redis', wrap(async (req, res) => {
+  const names = lines(await dokku(['redis:list'])).filter((l) => !l.startsWith('=====>') && SVC_RE.test(l));
+  res.json(await Promise.all(names.map(async (name) => {
+    const info = parseReport(await dokku(['redis:info', name]).catch(() => ''));
+    const links = (info.Links || '').split(/[\s,]+/).filter((l) => APP_RE.test(l));
+    return { name, apps: links, status: info.Status || 'unknown', version: info.Version || '', exposed: /\d/.test(info['Exposed ports'] || '') ? info['Exposed ports'] : '' };
+  })));
+}));
+
+app.post('/api/redis', wrap(async (req, res) => {
+  const name = String(req.body.name || '');
+  if (!SVC_RE.test(name)) return res.status(400).json({ error: 'Invalid service name' });
+  await dokku(['redis:create', name], undefined, { timeout: 5 * 60 * 1000 });
+  res.status(201).json({ name });
+}));
+
+app.get('/api/redis/:svc', validSvc, wrap(async (req, res) => {
+  res.json(parseReport(await dokku(['redis:info', req.params.svc])));
+}));
+
+app.delete('/api/redis/:svc', validSvc, wrap(async (req, res) => {
+  await dokku(['redis:destroy', req.params.svc, '--force']);
+  res.status(204).end();
+}));
+
+app.post('/api/redis/:svc/:action(restart|expose|unexpose)', validSvc, wrap(async (req, res) => {
+  const { action, svc } = req.params;
+  const args = [`redis:${action}`, svc];
+  if (action === 'expose' && req.body.port) {
+    const port = String(req.body.port);
+    if (!/^\d{1,5}$/.test(port) || +port < 1 || +port > 65535) return res.status(400).json({ error: 'Invalid port' });
+    args.push(port);
+  }
+  await dokku(args);
+  res.json({ ok: true });
+}));
+
+app.get('/api/redis/:svc/logs', validSvc, wrap(async (req, res) => {
+  const num = Math.min(Math.max(parseInt(req.query.num, 10) || 100, 1), 1000);
+  res.type('text/plain').send(await dokku(['redis:logs', req.params.svc, '--num', String(num)]));
+}));
+
+app.post('/api/redis/:svc/:action(link|unlink)', validSvc, wrap(async (req, res) => {
+  const appName = String(req.body.app || '');
+  if (!APP_RE.test(appName)) return res.status(400).json({ error: 'Invalid app name' });
+  await dokku([`redis:${req.params.action}`, req.params.svc, appName]);
+  res.json({ ok: true });
+}));
+
 app.get('/api/keys', wrap(async (req, res) => {
   const out = await dokku(['ssh-keys:list']);
   res.json(lines(out).map((l) => {
