@@ -327,8 +327,21 @@ app.get('/api/apps/:name/info', validApp, wrap(async (req, res) => {
   res.json({ report: parseReport(ps), urls: uniqueUrls(lines(urls)) });
 }));
 
-app.post('/api/apps/:name/:action(restart|stop|start|rebuild)', validApp, wrap(async (req, res) => {
-  // Rebuilds and restarts of big apps can take minutes
+// Rebuild runs in the background and is tracked like a deploy (live log + history on the Overview tab)
+app.post('/api/apps/:name/rebuild', validApp, wrap(async (req, res) => {
+  const name = req.params.name;
+  if (building.has(name) || running.has(name)) return res.status(409).json({ error: 'A deploy or rebuild is already running for this app' });
+  building.add(name);
+  const run = beginRun(name, 'rebuild');
+  res.status(202).json({ ok: true });
+  let error;
+  try { await dokkuStream(['ps:rebuild', name], (t) => runWrite(run, t)); } catch (e) { error = e.message.slice(-600); }
+  building.delete(name);
+  endRun(run, !error, error);
+}));
+
+app.post('/api/apps/:name/:action(restart|stop|start)', validApp, wrap(async (req, res) => {
+  // Restarts of big apps can take minutes
   await dokku([`ps:${req.params.action}`, req.params.name], undefined, { timeout: 15 * 60 * 1000 });
   res.json({ ok: true });
 }));

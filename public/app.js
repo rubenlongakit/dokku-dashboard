@@ -238,7 +238,11 @@ async function showApp(name) {
   const ctl = el('div', '', { className: 'toolbar' });
   ctl.append(el('button', 'Open', { className: 'primary', title: 'Open the app in a new tab', onclick: guard(openApp(name)) }));
   for (const a of ['restart', 'start', 'stop', 'rebuild']) {
-    ctl.append(el('button', a[0].toUpperCase() + a.slice(1), { onclick: guard(async () => { await post(`/api/apps/${name}/${a}`); refresh(); }) }));
+    ctl.append(el('button', a[0].toUpperCase() + a.slice(1), { onclick: guard(async () => {
+      await post(`/api/apps/${name}/${a}`);
+      if (a === 'rebuild') appTab = 'overview'; // the live build log is on the Overview tab
+      refresh();
+    }) }));
   }
   head.append(ctl);
   const subtabs = el('div', '', { className: 'subtabs', role: 'tablist' });
@@ -550,7 +554,7 @@ function usageCard(box, name) {
 
 // Deployment history plus a live build log: follows any deploy the dashboard runs (create, redeploy, deploy now, push webhook) while the page is open
 function deploymentsCard(box, name, source, undeployed, refresh) {
-  const TRIGGERS = { create: 'Created from GitHub', redeploy: 'Redeploy', manual: 'Deploy now', push: 'Push (auto deploy)' };
+  const TRIGGERS = { create: 'Created from GitHub', redeploy: 'Redeploy', rebuild: 'Rebuild', manual: 'Deploy now', push: 'Push (auto deploy)' };
   const head = el('div', '', { className: 'row' });
   const live = el('pre', '', { className: 'log', hidden: true });
   const liveHead = el('p', '', { className: 'hint', hidden: true });
