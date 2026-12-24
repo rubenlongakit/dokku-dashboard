@@ -581,17 +581,23 @@ function deploymentsCard(box, name, source, undeployed, refresh) {
   }
   box.append(head, liveHead, live, list, el('p', 'Deploys started from this dashboard are recorded. Direct git pushes are not shown here (the apps list still shows when they were deployed).', { className: 'hint' }));
 
+  const openLogs = new Map(); // deploy id -> log text, so polling doesn't collapse logs the user opened
+  let rendered = '';
   const render = (history) => {
+    const sig = JSON.stringify(history);
+    if (sig === rendered) return;
+    rendered = sig;
     list.replaceChildren();
     if (!history.length) { list.append(el('p', 'No deployments recorded yet.', { className: 'hint' })); return; }
     const table = el('table', '', { className: 'deploys' });
     for (const h of history) {
       const tr = el('tr', ''), log = el('pre', '', { className: 'log', hidden: true }), btn = el('button', 'View log');
       btn.onclick = guard(async () => {
-        if (!log.hidden) { log.hidden = true; btn.textContent = 'View log'; return; }
+        if (!log.hidden) { log.hidden = true; btn.textContent = 'View log'; openLogs.delete(h.id); return; }
         log.textContent = await (await fetch(`/api/apps/${name}/deployments/${h.id}/log`)).text() || '(no output recorded)';
-        log.hidden = false; btn.textContent = 'Hide log';
+        log.hidden = false; btn.textContent = 'Hide log'; openLogs.set(h.id, log.textContent);
       });
+      if (openLogs.has(h.id)) { log.textContent = openLogs.get(h.id); log.hidden = false; btn.textContent = 'Hide log'; }
       const status = el('span', h.ok ? 'succeeded' : 'failed', { className: `badge ${h.ok ? 'ok' : 'warn'}` });
       const when = el('td', new Date(h.at).toLocaleString());
       when.append(el('div', TRIGGERS[h.trigger] || h.trigger, { className: 'hint' }));
