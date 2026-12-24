@@ -262,13 +262,16 @@ async function showApp(name) {
   const sf = {};
   for (const [k, label, ph] of [['wait', 'Wait (s)', '5'], ['timeout', 'Timeout (s)', '30'], ['attempts', 'Attempts', '5']]) {
     sf[k] = el('input', '', { type: 'number', min: k === 'attempts' ? 0 : 1, placeholder: ph, value: sp[k] || '', title: label, 'aria-label': label });
-    sform.append(el('label', label + ' '), sf[k]);
+    const f = el('label', label, { className: 'field' }); f.append(sf[k]);
+    sform.append(f);
   }
   const sstat = el('p', '', { className: 'hint' });
   const skip = el('input', '', { type: 'checkbox', checked: sp.skip });
   const skl = el('label', ' Skip checks'); skl.prepend(skip);
   const fast = el('button', 'Fast preset', { type: 'button', onclick: () => { sf.wait.value = 3; sf.timeout.value = 10; sf.attempts.value = 3; } });
-  sform.append(skl, fast, el('button', 'Save', { className: 'primary', type: 'submit' }));
+  const srow = el('div', '', { className: 'row full' });
+  srow.append(skl, fast, el('button', 'Save', { className: 'primary', type: 'submit' }));
+  sform.append(srow);
   sform.onsubmit = guard(async (e) => {
     e.preventDefault();
     await api(`/api/apps/${name}/speed`, { method: 'PUT', body: JSON.stringify({ wait: sf.wait.value, timeout: sf.timeout.value, attempts: sf.attempts.value, skip: skip.checked }) });
@@ -316,18 +319,22 @@ async function showApp(name) {
       el('button', 'Disable auto deploy', { onclick: guard(async () => { await api(`/api/apps/${name}/autodeploy`, { method: 'DELETE' }); refresh(); }) }));
     box.append(arow);
     if (c.lastSkip) box.append(el('p', `Last push skipped ${new Date(c.lastSkip.at).toLocaleString()}: none of the ${c.lastSkip.files} changed files are watched.`, { className: 'hint' }));
-    box.append(el('h4', 'Watch paths'));
-    box.append(el('p', 'Only rebuild when a pushed commit changes one of these. One per line: a folder (src/), a file (package.json), or a pattern (*.js, src/**). Empty = every push deploys. Deploy now and Redeploy always build.', { className: 'hint' }));
-    const ta = el('textarea', '', { rows: 4, placeholder: 'src/\npackage.json\nDockerfile' });
+    box.append(el('p', 'Watch paths: only rebuild when a pushed commit changes one of these. Ignore: changes to these never rebuild, even inside a watched folder. One per line: a folder (src/), a file (package.json), or a pattern (*.js, src/**). Empty watch list = every push deploys. Deploy now and Redeploy always build.', { className: 'hint' }));
+    const ta = el('textarea', '', { rows: 6, placeholder: 'src/\npackage.json\nDockerfile' });
     ta.value = (c.paths || []).join('\n');
-    const ig = el('textarea', '', { rows: 3, placeholder: 'docs/\n*.md\n.github/' });
+    const ig = el('textarea', '', { rows: 6, placeholder: 'docs/\n*.md\n.github/' });
     ig.value = (c.ignore || []).join('\n');
     const sug = el('div', '', { className: 'row' });
     api(`/api/apps/${name}/autodeploy/tree`).then((t) => t.entries.slice(0, 30).forEach((e) => sug.append(el('button', e.name + (e.dir ? '/' : ''), { className: 'chip', onclick: () => {
       const v = e.name + (e.dir ? '/' : ''), cur = ta.value.split('\n').map((x) => x.trim()).filter(Boolean);
       if (!cur.includes(v)) ta.value = [...cur, v].join('\n');
     } })))).catch(() => {});
-    box.append(ta, sug, el('h4', 'Ignore'), el('p', 'Changes to these never trigger a rebuild, even inside a watched folder (e.g. docs/, *.md). If a push only touches ignored files it is skipped.', { className: 'hint' }), ig, el('button', 'Save watch paths', { onclick: guard(async () => {
+    const lists = el('div', '', { className: 'path-lists' });
+    const wcol = el('div', ''), icol = el('div', '');
+    wcol.append(el('h4', 'Watch paths'), ta, sug);
+    icol.append(el('h4', 'Ignore'), ig);
+    lists.append(wcol, icol);
+    box.append(lists, el('button', 'Save watch paths', { onclick: guard(async () => {
       await api(`/api/apps/${name}/autodeploy/paths`, { method: 'PUT', body: JSON.stringify({ paths: ta.value.split('\n'), ignore: ig.value.split('\n') }) }); refresh();
     }) }));
     if (c.webhook) box.append(el('p', `GitHub webhook: ${c.webhook.message}`, { className: 'hint' }));

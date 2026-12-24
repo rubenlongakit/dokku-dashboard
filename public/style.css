@@ -128,3 +128,11 @@ table.deploys .log{text-align:left;max-height:320px;overflow:auto;margin:.2rem 0
 .chart .grid{stroke:var(--border);stroke-width:1}
 .chart .axis{fill:var(--muted,#6b7280);font-size:10px}
 .chart-head{display:flex;justify-content:space-between;gap:1rem;margin-top:.4rem}
+
+.field{display:flex;flex-direction:column;gap:.25rem;font-size:.85rem;color:var(--muted)}
+.field input{width:7.5rem}
+form.row .full{flex:1 1 100%;margin:.2rem 0 0}
+.path-lists{display:grid;grid-template-columns:repeat(auto-fit,minmax(14rem,1fr));gap:1rem;margin:.5rem 0}
+.path-lists h4{margin:.2rem 0 .4rem}
+.path-lists textarea{width:100%;box-sizing:border-box;font-family:ui-monospace,monospace;font-size:.85rem}
+.path-lists .row{margin-top:.5rem}
