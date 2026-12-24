@@ -12,6 +12,7 @@
   <button class="tab" role="tab" data-tab="apps">Apps</button>
   <button class="tab" role="tab" data-tab="databases">Databases</button>
   <button class="tab" role="tab" data-tab="redis">Redis</button>
+  <button class="tab" role="tab" data-tab="networks">Networks</button>
   <button class="tab" role="tab" data-tab="keys">SSH keys</button>
   <button class="tab" role="tab" data-tab="server">Server</button>
   <button class="tab" role="tab" data-tab="benchmark">Benchmark</button>
@@ -39,6 +40,14 @@
     <form id="redisForm" class="inline"><input id="redisName" placeholder="new-redis-name" required><button class="primary">Create Redis</button></form>
   </div>
   <div id="redisList" class="db-grid"></div>
+</section>
+
+<section class="card panel" id="networks-section" data-panel="networks">
+  <div class="card-head"><h2>Networks</h2>
+    <form id="netForm" class="inline"><input id="netName" placeholder="new-network-name" required><button class="primary">Create network</button></form>
+  </div>
+  <p class="hint">Apps attached to the same network can reach each other by container name. Attaching takes effect when the app is restarted.</p>
+  <div id="netList" class="db-grid"></div>
 </section>
 
 <section class="card panel" id="benchmark-section" data-panel="benchmark">
