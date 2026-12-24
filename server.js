@@ -432,6 +432,19 @@ async function applyConfig(app, [cmd, ...rest], restart) {
   }
 }
 
+// Address other apps on a shared docker network can use: <app>.web:<container port>
+app.get('/api/apps/:name/internal', validApp, wrap(async (req, res) => {
+  const n = req.params.name;
+  const [ports, port, nets] = await Promise.all([
+    dokku(['ports:report', n, '--ports-map']).catch(() => ''),
+    dokku(['config:get', n, 'PORT']).catch(() => ''),
+    dokku(['network:report', n, '--network-attach-post-create']).catch(() => ''),
+  ]);
+  const mapped = [...new Set(ports.split(/\s+/).map((m) => m.split(':')[2]).filter((p) => /^\d+$/.test(p || '')))];
+  const list = mapped.length ? mapped : [/^\d+$/.test(port.trim()) ? port.trim() : '5000'];
+  res.json({ host: `${n}.web`, container: `${n}.web.1`, ports: list, networks: nets.split(/[\s,]+/).filter(Boolean) });
+}));
+
 app.get('/api/apps/:name/config', validApp, wrap(async (req, res) => {
   res.json(parseReport(await dokku(['config:show', req.params.name])));
 }));
