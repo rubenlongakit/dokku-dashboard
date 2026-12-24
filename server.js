@@ -365,14 +365,25 @@ app.delete('/api/apps/:name/domains/:domain', validApp, wrap(async (req, res) =>
   res.status(204).end();
 }));
 
+// Domains each app's certificate was issued for (letsencrypt:list does not show them), to warn when a domain was added later
+const CERTS_FILE = path.join(path.dirname(DATA_FILE), 'certdomains.json');
+const loadCerts = () => { try { return JSON.parse(fs.readFileSync(CERTS_FILE, 'utf8')); } catch { return {}; } };
+const saveCerts = (d) => fs.writeFileSync(CERTS_FILE, JSON.stringify(d, null, 2), { mode: 0o600 });
+const appDomains = async (name) => (await dokku(['domains:report', name, '--domains-app-vhosts'])).split(/\s+/).filter(Boolean);
+
 app.get('/api/apps/:name/letsencrypt', validApp, wrap(async (req, res) => {
   const out = await dokku(['letsencrypt:list']);
   const row = lines(out).map((l) => l.split(/\s{2,}/)).find((c) => c[0] === req.params.name);
-  res.json(row ? { enabled: true, expires: row[1] || '', remaining: row[2] || '', autoRenew: row[3] || '' } : { enabled: false });
+  res.json(row ? { enabled: true, expires: row[1] || '', remaining: row[2] || '', autoRenew: row[3] || '', covered: loadCerts()[req.params.name] || null } : { enabled: false });
 }));
 
 app.post('/api/apps/:name/letsencrypt/:action(enable|disable)', validApp, wrap(async (req, res) => {
-  await dokku([`letsencrypt:${req.params.action}`, req.params.name]);
+  const name = req.params.name, enable = req.params.action === 'enable';
+  // Enabling an app that already has a certificate requests a new one for all of its current domains
+  await dokku([`letsencrypt:${req.params.action}`, name], undefined, { timeout: 5 * 60 * 1000 });
+  const certs = loadCerts();
+  if (enable) certs[name] = await appDomains(name).catch(() => null) || undefined; else delete certs[name];
+  saveCerts(certs);
   res.json({ ok: true });
 }));
 
