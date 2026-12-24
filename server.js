@@ -1071,9 +1071,12 @@ app.put('/api/apps/:name/build-settings', validApp, wrap(async (req, res) => {
   const data = loadBuild(), prev = data[name] || {};
   await dokku(['builder:set', name, 'build-dir', ...(v.root ? [v.root] : [])]);
   const set = [], unset = [];
-  (v.build ? set : unset).push(...(v.build ? [`NIXPACKS_BUILD_CMD=${v.build}`] : ['NIXPACKS_BUILD_CMD']));
+  // A gunicorn start command needs gunicorn installed; add it when the build doesn't mention it (pip install is a no-op if requirements.txt already has it)
+  const needsGunicorn = /^gunicorn(\s|$)/.test(v.start) && !/gunicorn/.test(v.build);
+  const effBuild = needsGunicorn ? [v.build, 'pip install gunicorn'].filter(Boolean).join(' && ') : v.build;
+  (effBuild ? set : unset).push(...(effBuild ? [`NIXPACKS_BUILD_CMD=${effBuild}`] : ['NIXPACKS_BUILD_CMD']));
   (v.start ? set : unset).push(...(v.start ? [`NIXPACKS_START_CMD=${v.start}`] : ['NIXPACKS_START_CMD']));
-  const nix = !!(v.build || v.start);
+  const nix = !!(effBuild || v.start);
   if (set.length) await dokku(['config:set', '--no-restart', name, ...set]);
   if (unset.length) await dokku(['config:unset', '--no-restart', name, ...unset]);
   if (nix) await dokku(['builder:set', name, 'selected', 'nixpacks']);
