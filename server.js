@@ -51,7 +51,7 @@ function sshArgsFor(args, raw = false) {
 function dokku(args, input, { timeout = 60000, combine = false, raw = false } = {}) {
   return new Promise((resolve, reject) => {
     const p = execFile('ssh', sshArgsFor(args, raw), { timeout, maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) =>
-      err ? reject(new Error(err.killed ? `Timed out after ${timeout / 1000}s: ${args.slice(0, 3).join(' ')}` : (stderr.trim() || err.message))) : resolve(combine ? stdout + stderr : stdout)
+      err ? reject(new Error(err.killed ? `Timed out after ${timeout / 1000}s: ${args.slice(0, 3).join(' ')}` : ((combine ? `${stdout}${stderr}`.trim() : stderr.trim()) || err.message))) : resolve(combine ? stdout + stderr : stdout)
     );
     p.stdin.on('error', () => {}); // ssh may exit before reading stdin; its exit status reports the failure
     p.stdin.end(input || '');
