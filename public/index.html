@@ -11,6 +11,7 @@
 <div class="tabs" id="tabs" role="tablist">
   <button class="tab" role="tab" data-tab="apps">Apps</button>
   <button class="tab" role="tab" data-tab="databases">Databases</button>
+  <button class="tab" role="tab" data-tab="redis">Redis</button>
   <button class="tab" role="tab" data-tab="keys">SSH keys</button>
   <button class="tab" role="tab" data-tab="server">Server</button>
   <button class="tab" role="tab" data-tab="benchmark">Benchmark</button>
@@ -31,6 +32,13 @@
     <form id="dbForm" class="inline"><input id="dbName" placeholder="new-db-name" required><button class="primary">Create database</button></form>
   </div>
   <div id="dbs" class="db-grid"></div>
+</section>
+
+<section class="card panel" id="redis-section" data-panel="redis">
+  <div class="card-head"><h2>Redis</h2>
+    <form id="redisForm" class="inline"><input id="redisName" placeholder="new-redis-name" required><button class="primary">Create Redis</button></form>
+  </div>
+  <div id="redisList" class="db-grid"></div>
 </section>
 
 <section class="card panel" id="benchmark-section" data-panel="benchmark">

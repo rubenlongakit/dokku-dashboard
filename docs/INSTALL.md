@@ -130,6 +130,7 @@ cat ~/.ssh/authorized_keys | dokku ssh-keys:add admin
 dokku domains:set-global example.com
 # plugins used by the dashboard
 dokku plugin:install https://github.com/dokku/dokku-postgres.git postgres
+dokku plugin:install https://github.com/dokku/dokku-redis.git redis
 dokku plugin:install https://github.com/dokku/dokku-letsencrypt.git
 dokku letsencrypt:set --global email you@example.com
 dokku letsencrypt:cron-job --add
