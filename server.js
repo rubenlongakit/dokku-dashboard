@@ -687,8 +687,21 @@ async function sslmodeForRepo(repo, branch) {
   if (EXPLICIT_SSLMODE) return DEFAULT_SSLMODE;
   try { await gh(`/repos/${repo}/contents/package.json?ref=${encodeURIComponent(branch)}`); return 'no-verify'; } catch { return 'require'; }
 }
+// dokku links add a <VAR>_<COLOR> alias when the app already has <VAR>; clear it first so the link overwrites it,
+// and put it back if the link fails
+async function linkService(plugin, envVar, svc, appName) {
+  const old = (await dokku(['config:get', appName, envVar]).catch(() => '')).trim();
+  if (old) await dokku(['config:unset', '--no-restart', appName, envVar]);
+  try {
+    await dokku([`${plugin}:link`, svc, appName]);
+  } catch (e) {
+    if (old) await dokku(['config:set', '--no-restart', appName, `${envVar}=${old}`]).catch(() => {});
+    throw e;
+  }
+}
+
 async function linkPostgres(svc, appName, sslmode = DEFAULT_SSLMODE) {
-  await dokku(['postgres:link', svc, appName]);
+  await linkService('postgres', 'DATABASE_URL', svc, appName);
   const url = (await dokku(['config:get', appName, 'DATABASE_URL'])).trim();
   if (url && sslmode !== 'none') {
     const clean = url.replace(/([?&])sslmode=[^&]*(&|$)/, (m, p, tail) => (tail ? p : '')).replace(/[?&]$/, '');
@@ -776,6 +789,10 @@ app.get('/api/redis/:svc/logs', validSvc, wrap(async (req, res) => {
 app.post('/api/redis/:svc/:action(link|unlink)', validSvc, wrap(async (req, res) => {
   const appName = String(req.body.app || '');
   if (!APP_RE.test(appName)) return res.status(400).json({ error: 'Invalid app name' });
+  if (req.params.action === 'link') {
+    await linkService('redis', 'REDIS_URL', req.params.svc, appName);
+    return res.json({ ok: true });
+  }
   await dokku([`redis:${req.params.action}`, req.params.svc, appName]);
   res.json({ ok: true });
 }));
