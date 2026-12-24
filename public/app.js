@@ -487,6 +487,17 @@ async function showApp(name) {
   const logs = el('pre', '');
   box.append(el('button', 'Refresh last 100 lines', { onclick: guard(async () => { logs.textContent = await (await fetch(`/api/apps/${name}/logs?num=100`)).text(); }) }), logs);
 
+  box = card('logs', "Let's Encrypt log");
+  const lelog = el('pre', '', { className: 'log' }), lehead = el('p', '', { className: 'hint' });
+  const loadLe = guard(async () => {
+    const d = await api(`/api/apps/${name}/letsencrypt/log`);
+    lehead.textContent = d ? `Last ${d.action} attempt ${new Date(d.at).toLocaleString()}: ${d.ok ? 'succeeded' : 'failed'}` : 'No Let\u2019s Encrypt attempt recorded yet. Enable HTTPS on the Domains tab and the output will show up here.';
+    lelog.textContent = d ? d.output || '(no output)' : '';
+    lelog.hidden = !d;
+  });
+  box.append(el('button', 'Refresh', { onclick: loadLe }), lehead, lelog);
+  loadLe();
+
   const summary = el('div', '', { className: 'tiles' });
   const tile = (label, value) => { const t = el('div', '', { className: 'tile' }); t.append(el('span', label, { className: 'hint' })); t.append(value); summary.append(t); };
   tile('Domains', el('strong', String(domains.length)));

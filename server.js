@@ -371,6 +371,18 @@ const loadCerts = () => { try { return JSON.parse(fs.readFileSync(CERTS_FILE, 'u
 const saveCerts = (d) => fs.writeFileSync(CERTS_FILE, JSON.stringify(d, null, 2), { mode: 0o600 });
 const appDomains = async (name) => (await dokku(['domains:report', name, '--domains-app-vhosts'])).split(/\s+/).filter(Boolean);
 
+// Output of the last enable/disable attempt per app, so errors can be read later under the Logs tab
+const LELOG_FILE = path.join(path.dirname(DATA_FILE), 'letsencrypt-log.json');
+const loadLeLog = () => { try { return JSON.parse(fs.readFileSync(LELOG_FILE, 'utf8')); } catch { return {}; } };
+function saveLeLog(name, action, ok, output) {
+  const all = loadLeLog();
+  all[name] = { at: Date.now(), action, ok, output: String(output || '').slice(-20000) };
+  try { fs.writeFileSync(LELOG_FILE, JSON.stringify(all), { mode: 0o600 }); } catch {}
+}
+app.get('/api/apps/:name/letsencrypt/log', validApp, wrap(async (req, res) => {
+  res.json(loadLeLog()[req.params.name] || null);
+}));
+
 app.get('/api/apps/:name/letsencrypt', validApp, wrap(async (req, res) => {
   const out = await dokku(['letsencrypt:list']);
   const row = lines(out).map((l) => l.split(/\s{2,}/)).find((c) => c[0] === req.params.name);
@@ -380,7 +392,13 @@ app.get('/api/apps/:name/letsencrypt', validApp, wrap(async (req, res) => {
 app.post('/api/apps/:name/letsencrypt/:action(enable|disable)', validApp, wrap(async (req, res) => {
   const name = req.params.name, enable = req.params.action === 'enable';
   // Enabling an app that already has a certificate requests a new one for all of its current domains
-  await dokku([`letsencrypt:${req.params.action}`, name], undefined, { timeout: 5 * 60 * 1000 });
+  try {
+    const out = await dokku([`letsencrypt:${req.params.action}`, name], undefined, { timeout: 5 * 60 * 1000, combine: true });
+    saveLeLog(name, req.params.action, true, out);
+  } catch (e) {
+    saveLeLog(name, req.params.action, false, e.message);
+    throw e;
+  }
   const certs = loadCerts();
   if (enable) certs[name] = await appDomains(name).catch(() => null) || undefined; else delete certs[name];
   saveCerts(certs);

@@ -5,3 +5,6 @@ migrations.json
 deploys.json
 benchmarks.json
 usage.json
+buildsettings.json
+certdomains.json
+letsencrypt-log.json
