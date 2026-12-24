@@ -395,7 +395,13 @@ async function showApp(name) {
   box.append(dtable);
   const dform = el('form', '', { className: 'row' }), di = el('input', '', { placeholder: 'app.example.com', required: true });
   dform.append(di, el('button', 'Add domain'));
-  dform.onsubmit = guard(async (e) => { e.preventDefault(); await post(`/api/apps/${name}/domains`, { domain: di.value }); refresh(); });
+  dform.onsubmit = guard(async (e) => {
+    e.preventDefault();
+    const added = di.value.trim().toLowerCase();
+    await post(`/api/apps/${name}/domains`, { domain: added });
+    if (le.enabled && confirm(`Recreate the HTTPS certificate now so it includes ${added}? Its DNS record must already point at this server.`)) await post(`/api/apps/${name}/letsencrypt/enable`);
+    refresh();
+  });
   box.append(dform, el('p', 'Point the domain\'s DNS A record at this server before enabling HTTPS.', { className: 'hint' }));
 
   box = card('domains', 'HTTPS (Let\'s Encrypt)');
@@ -407,9 +413,13 @@ async function showApp(name) {
     hs.append('Certificate: ', el('span', le.enabled ? 'active' : 'not enabled', { className: `badge ${le.enabled ? 'ok' : 'warn'}` }),
       le.enabled && le.expires ? ` expires ${le.expires}${le.remaining ? ` (${le.remaining})` : ''}` : '');
     const hrow = el('div', '', { className: 'row' });
-    hrow.append(el('button', le.enabled ? 'Renew certificate' : 'Enable HTTPS', { className: 'primary', onclick: guard(async () => { await post(`/api/apps/${name}/letsencrypt/enable`); refresh(); }) }));
+    hrow.append(el('button', le.enabled ? 'Recreate certificate (all domains)' : 'Enable HTTPS', { className: 'primary', onclick: guard(async () => { await post(`/api/apps/${name}/letsencrypt/enable`); refresh(); }) }));
     if (le.enabled) hrow.append(el('button', 'Disable HTTPS', { onclick: guard(async () => { if (confirm(`Disable HTTPS for ${name}?`)) { await post(`/api/apps/${name}/letsencrypt/disable`); refresh(); } }) }));
-    box.append(hs, hrow);
+    box.append(hs);
+    const missing = le.enabled && le.covered ? domains.filter((d) => !le.covered.includes(d)) : [];
+    if (missing.length) box.append(el('p', `The certificate does not include: ${missing.join(', ')}. Recreate it to add them (their DNS must point at this server).`, { className: 'badge warn' }));
+    else if (le.enabled && !le.covered) box.append(el('p', 'Added a domain after the certificate was issued? Recreate the certificate so it covers every domain.', { className: 'hint' }));
+    box.append(hrow);
     const eform = el('form', '', { className: 'row' }), ei = el('input', '', { type: 'email', placeholder: 'account email (global)', required: true });
     eform.append(ei, el('button', 'Set email'), el('button', 'Enable auto-renew', { type: 'button', onclick: guard(async () => { await post('/api/letsencrypt/auto-renew'); alert('Auto-renew cron job enabled'); }) }));
     eform.onsubmit = guard(async (e) => { e.preventDefault(); await api('/api/letsencrypt/email', { method: 'PUT', body: JSON.stringify({ email: ei.value }) }); alert('Email saved'); });
