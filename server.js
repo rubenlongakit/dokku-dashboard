@@ -82,6 +82,25 @@ const safeEqual = (a, b) => {
 
 const app = express();
 
+// Watch paths: a push only deploys when it changed a watched file. Patterns: `dir/` or `dir` (folder or file prefix), `*.js`, `src/**`, and `!pattern` to exclude.
+const globRe = (g) => new RegExp('^' + g.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '\u0000').replace(/\*/g, '[^/]*').replace(/\u0000/g, '.*') + '$');
+function pathMatches(file, pattern) {
+  const p = pattern.replace(/^\.?\//, '');
+  if (p.includes('*')) return globRe(p).test(file) || (!p.includes('/') && globRe(p).test(file.split('/').pop()));
+  const dir = p.replace(/\/+$/, '');
+  return file === dir || file.startsWith(dir + '/');
+}
+const watched = (file, patterns) => {
+  const inc = patterns.filter((x) => !x.startsWith('!')), exc = patterns.filter((x) => x.startsWith('!')).map((x) => x.slice(1));
+  return (!inc.length || inc.some((x) => pathMatches(file, x))) && !exc.some((x) => pathMatches(file, x));
+};
+// Changed files of a push, or null when GitHub did not list them all (no commits, or the 20-commit cap), in which case we deploy to be safe
+function changedFiles(payload) {
+  const commits = Array.isArray(payload.commits) ? payload.commits : [];
+  if (!commits.length || commits.length >= 20 || payload.deleted) return null;
+  return commits.flatMap((c) => [...(c.added || []), ...(c.modified || []), ...(c.removed || [])]);
+}
+
 // GitHub push webhook: authenticated by HMAC signature instead of basic auth, so it must come before the auth middleware.
 app.post('/api/webhooks/github', express.raw({ type: '*/*', limit: '5mb' }), (req, res) => {
   if (!GITHUB_WEBHOOK_SECRET) return res.status(503).send('GITHUB_WEBHOOK_SECRET is not configured');
@@ -95,10 +114,18 @@ app.post('/api/webhooks/github', express.raw({ type: '*/*', limit: '5mb' }), (re
   const repo = String(payload.repository && payload.repository.full_name || '').toLowerCase();
   const branch = String(payload.ref || '').replace(/^refs\/heads\//, '');
   const targets = Object.entries(loadAuto()).filter(([, c]) => c.repo.toLowerCase() === repo && c.branch === branch).map(([n]) => n);
-  targets.forEach((n) => queueDeploy(n));
+  const files = changedFiles(payload), cfgs = loadAuto(), skipped = [], deploying = [];
+  for (const n of targets) {
+    const paths = cfgs[n].paths || [];
+    if (paths.length && files && !files.some((f) => watched(f, paths))) {
+      cfgs[n].lastSkip = { at: new Date().toISOString(), files: files.length };
+      skipped.push(n);
+    } else { deploying.push(n); queueDeploy(n); }
+  }
+  if (skipped.length) saveAuto(cfgs);
   const self = AUTO_UPDATE && selfRepo === repo;
   if (self) autoUpdateSelf(branch);
-  res.status(202).json({ deploying: targets, selfUpdate: self });
+  res.status(202).json({ deploying, skipped, selfUpdate: self });
 });
 
 app.use((req, res, next) => {
@@ -885,9 +912,30 @@ app.put('/api/apps/:name/autodeploy', wrap(async (req, res) => {
   let isPrivate = false;
   if (GITHUB_TOKEN) isPrivate = !!(await gh(`/repos/${repo}`)).private;
   const data = loadAuto();
-  data[name] = { repo, branch, private: isPrivate, last: (data[name] || {}).last, webhook: await ensureWebhook(repo) };
+  data[name] = { repo, branch, private: isPrivate, last: (data[name] || {}).last, paths: (data[name] || {}).paths || [], lastSkip: (data[name] || {}).lastSkip, webhook: await ensureWebhook(repo) };
   saveAuto(data);
   res.json(data[name]);
+}));
+
+const WATCH_RE = /^!?[A-Za-z0-9_.@+\-*\/ ]{1,200}$/;
+app.put('/api/apps/:name/autodeploy/paths', wrap(async (req, res) => {
+  const name = req.params.name, data = loadAuto();
+  if (!APP_RE.test(name) || !data[name]) return res.status(404).json({ error: 'Auto deploy is not enabled for this app' });
+  const paths = [...new Set((Array.isArray(req.body.paths) ? req.body.paths : []).map((x) => String(x).trim()).filter(Boolean))];
+  if (paths.length > 50) return res.status(400).json({ error: 'At most 50 paths' });
+  const bad = paths.find((x) => !WATCH_RE.test(x) || x.includes('..'));
+  if (bad) return res.status(400).json({ error: `Invalid path: ${bad}` });
+  data[name].paths = paths;
+  saveAuto(data);
+  res.json({ ok: true, paths });
+}));
+
+// Top-level files and folders of the repo, offered as suggestions for the watch list
+app.get('/api/apps/:name/autodeploy/tree', wrap(async (req, res) => {
+  const cfg = loadAuto()[req.params.name];
+  if (!cfg || !GITHUB_TOKEN) return res.json({ entries: [] });
+  const list = await gh(`/repos/${cfg.repo}/contents?ref=${encodeURIComponent(cfg.branch)}`);
+  res.json({ entries: (Array.isArray(list) ? list : []).map((e) => ({ name: e.name, dir: e.type === 'dir' })).sort((a, b) => b.dir - a.dir || a.name.localeCompare(b.name)) });
 }));
 
 app.delete('/api/apps/:name/autodeploy', wrap(async (req, res) => {

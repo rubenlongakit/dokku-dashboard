@@ -315,6 +315,19 @@ async function showApp(name) {
     arow.append(el('button', 'Deploy now', { onclick: guard(async () => { await post(`/api/apps/${name}/autodeploy/run`); setTimeout(refresh, 1000); }) }),
       el('button', 'Disable auto deploy', { onclick: guard(async () => { await api(`/api/apps/${name}/autodeploy`, { method: 'DELETE' }); refresh(); }) }));
     box.append(arow);
+    if (c.lastSkip) box.append(el('p', `Last push skipped ${new Date(c.lastSkip.at).toLocaleString()}: none of the ${c.lastSkip.files} changed files are watched.`, { className: 'hint' }));
+    box.append(el('h4', 'Watch paths'));
+    box.append(el('p', 'Only rebuild when a pushed commit changes one of these. One per line: a folder (src/), a file (package.json), or a pattern (*.js, src/**). Prefix with ! to exclude (!docs/). Empty = every push deploys. Deploy now and Redeploy always build.', { className: 'hint' }));
+    const ta = el('textarea', '', { rows: 4, placeholder: 'src/\npackage.json\nDockerfile\n!docs/' });
+    ta.value = (c.paths || []).join('\n');
+    const sug = el('div', '', { className: 'row' });
+    api(`/api/apps/${name}/autodeploy/tree`).then((t) => t.entries.slice(0, 30).forEach((e) => sug.append(el('button', e.name + (e.dir ? '/' : ''), { className: 'chip', onclick: () => {
+      const v = e.name + (e.dir ? '/' : ''), cur = ta.value.split('\n').map((x) => x.trim()).filter(Boolean);
+      if (!cur.includes(v)) ta.value = [...cur, v].join('\n');
+    } })))).catch(() => {});
+    box.append(ta, sug, el('button', 'Save watch paths', { onclick: guard(async () => {
+      await api(`/api/apps/${name}/autodeploy/paths`, { method: 'PUT', body: JSON.stringify({ paths: ta.value.split('\n') }) }); refresh();
+    }) }));
     if (c.webhook) box.append(el('p', `GitHub webhook: ${c.webhook.message}`, { className: 'hint' }));
     if (!ad.autoWebhook) box.append(el('p', ad.webhookConfigured
       ? `Add a webhook in the GitHub repo (Settings > Webhooks): URL ${location.origin}/api/webhooks/github, content type application/json, secret = GITHUB_WEBHOOK_SECRET, event "push".`
