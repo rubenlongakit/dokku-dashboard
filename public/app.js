@@ -239,6 +239,25 @@ async function showApp(name) {
   page.append(head, subtabs, ...PANELS.map(([id]) => panels[id]));
 
   const mem = await api(`/api/apps/${name}/memory`);
+  box = card('deploy', 'Build & start');
+  const bs = await api(`/api/apps/${name}/build-settings`);
+  box.append(el('p', 'Render-style settings. Root directory is where the app lives in the repo (leave empty for the repo root). Build and start commands use the Nixpacks builder (NIXPACKS_BUILD_CMD / NIXPACKS_START_CMD); the build and start commands are pre-filled with the defaults pip install -r requirements.txt and gunicorn app:app until you save; clear both to keep auto-detection or your Dockerfile. The pre-deploy command (e.g. npm run migrate:prod) runs in a one-off container after the build; if it fails the deploy is marked failed. All optional, applied from the next deploy.', { className: 'hint' }));
+  const buildForm = el('form', '', { className: 'bs-form' });
+  const bf = {};
+  for (const [k, label, ph] of [['root', 'Root directory', 'apps/web'], ['build', 'Build command', 'npm ci && npm run build'], ['start', 'Start command', 'npm start'], ['predeploy', 'Pre-deploy command (optional)', 'npm run migrate:prod']]) {
+    bf[k] = el('input', '', { placeholder: ph, value: bs[k], autocomplete: 'off', spellcheck: false });
+    const f = el('label', label, { className: 'field wide' }); f.append(bf[k]);
+    buildForm.append(f);
+  }
+  const buildStat = el('p', '', { className: 'hint' });
+  buildForm.append(el('button', 'Save', { className: 'primary', type: 'submit' }));
+  buildForm.onsubmit = guard(async (e) => {
+    e.preventDefault();
+    const r = await api(`/api/apps/${name}/build-settings`, { method: 'PUT', body: JSON.stringify({ root: bf.root.value, build: bf.build.value, start: bf.start.value, predeploy: bf.predeploy.value }) });
+    buildStat.textContent = r.note;
+  });
+  box.append(buildForm, buildStat);
+
   box = card('deploy', 'Memory limit');
   box.append(el('p', 'Caps how much RAM the app\'s containers can use (e.g. 512m or 1g); a container over the limit is killed and restarted. Leave empty for no limit. Takes effect when the app restarts.', { className: 'hint' }));
   const memForm = el('form', '', { className: 'row' });
